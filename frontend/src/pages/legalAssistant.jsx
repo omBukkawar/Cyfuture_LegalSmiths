@@ -519,7 +519,7 @@ const LegalAssistant = () => {
 
                       {!isUser && (
                         <div className={styles.bubbleFooter}>
-                          <span className={styles.verifiedBadge}>Verified Statutory Synthesis</span>
+                          <span className={styles.verifiedBadge}>AI-generated · verify citations before relying on them</span>
                           <button
                             className={styles.copyBtn}
                             onClick={() => handleCopy(msg.text, index)}

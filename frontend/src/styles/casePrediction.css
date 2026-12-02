@@ -47,7 +47,7 @@
 ═══════════════════════════════════════════════════════ */
 .cp-main-layout {
   display: flex;
-  flex: 1;
+  flex: none; /* Keep the fixed height below so only the content scrolls */
   margin-top: 64px;
   height: calc(100vh - 64px);
   position: relative;
@@ -252,6 +252,7 @@
 /* Content area */
 .cp-content {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -330,6 +331,7 @@
   margin: 24px auto;
   padding: 32px 36px;
   width: 94%;
+  box-sizing: border-box;
   max-width: 900px;
   box-shadow: 0 8px 48px rgba(0,0,0,0.18);
 }

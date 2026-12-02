@@ -12,9 +12,10 @@ from config.settings import (
 
 class LLMResponse:
     """Standardized response container matching LangChain's response interface."""
-    def __init__(self, content: str, model_used: str = ""):
+    def __init__(self, content: str, model_used: str = "", truncated: bool = False):
         self.content = content
         self.model_used = model_used  # Actual model that handled the request
+        self.truncated = truncated  # True if the model hit its output token limit
 
     def __str__(self) -> str:
         return self.content
@@ -50,30 +51,45 @@ class OpenRouterLLMWrapper:
         self.client = OpenAI(
             base_url=OPENROUTER_BASE_URL,
             api_key=OPENROUTER_API_KEY,
+            timeout=180,
+            max_retries=1,
         )
 
-    def invoke(self, prompt: Any) -> LLMResponse:
+    def invoke(
+        self,
+        prompt: Any,
+        max_tokens: Optional[int] = None,
+        skip_models: int = 0,
+        reasoning: bool = True,
+    ) -> LLMResponse:
         """
         Tries each model in priority order.
         On 404/402/429/500 errors, gracefully moves to the next.
         Logs which model was actually used.
+
+        max_tokens overrides the default output limit for this call.
+        skip_models starts further down the chain (used when retrying a bad answer).
+        reasoning=False turns off hidden "thinking", which counts towards max_tokens and
+        can leave a structured JSON answer cut off.
         """
         prompt_text = prompt.to_string() if hasattr(prompt, "to_string") else str(prompt)
 
         last_error = None
-        for model in self.models:
+        for model in self.models[skip_models:] or self.models:
             try:
                 completion = self.client.chat.completions.create(
                     model=model,
                     temperature=self.temperature,
-                    max_tokens=self.max_tokens,
+                    max_tokens=max_tokens or self.max_tokens,
                     messages=[{"role": "user", "content": prompt_text}],
+                    extra_body=None if reasoning else {"reasoning": {"enabled": False}},
                 )
                 actual_model = getattr(completion, "model", model)
-                message = completion.choices[0].message
+                choice = completion.choices[0]
+                message = choice.message
                 content = (message.content or "").strip()
                 # If content is empty (e.g. reasoning model consumed all tokens into reasoning)
-                if not content and hasattr(message, "reasoning") and message.reasoning:
+                if not content and reasoning and getattr(message, "reasoning", None):
                     content = message.reasoning.strip()
 
                 if not content:
@@ -81,7 +97,11 @@ class OpenRouterLLMWrapper:
                     continue
 
                 print(f"[LLM] Model used: {actual_model}")
-                return LLMResponse(content=content, model_used=actual_model)
+                return LLMResponse(
+                    content=content,
+                    model_used=actual_model,
+                    truncated=choice.finish_reason == "length",
+                )
 
             except Exception as e:
                 err_str = str(e).lower()
@@ -100,7 +120,7 @@ class OpenRouterLLMWrapper:
 
         # All models in chain exhausted
         print(f"[LLM] All models in fallback chain exhausted. Last error: {last_error}")
-        raise last_error
+        raise last_error or RuntimeError("All models returned empty content")
 
 
 

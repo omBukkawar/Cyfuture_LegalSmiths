@@ -1,9 +1,10 @@
 const Contract = require("../models/contract.model.js");
 const APIFeatures = require("../utils/apiFeatures.js");
+const sendError = require("../utils/sendError.js");
 
 // Extract userId from verified token only (set by verifyToken middleware)
 function extractUserId(req) {
-  return req.user?.id ? String(req.user.id) : "anonymous";
+  return String(req.user.id);
 }
 
 // 1. CREATE / UPLOAD: Upload a Contract (file or pasted text)
@@ -66,8 +67,7 @@ async function uploadContract(req, res) {
       doc: responseDoc,
     });
   } catch (err) {
-    console.error("Contract upload error:", err);
-    return res.status(500).json({ success: false, message: "Server error during contract upload" });
+    return sendError(res, err, "Server error during contract upload");
   }
 }
 
@@ -75,12 +75,8 @@ async function uploadContract(req, res) {
 async function getContracts(req, res) {
   try {
     const userId = extractUserId(req);
-    const queryString = { ...req.query };
-
-    // Default to current user's contracts
-    if (!queryString.userId && userId && userId !== "anonymous") {
-      queryString.userId = String(userId);
-    }
+    // Always scope to the signed-in user; a ?userId= from the client is ignored
+    const queryString = { ...req.query, userId };
 
     // Default sort by newest
     if (!queryString.sort) {
@@ -101,7 +97,7 @@ async function getContracts(req, res) {
     const docs = await features.query;
 
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 20));
+    const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 10));
     const totalPages = Math.ceil(total / limit) || 1;
 
     return res.json({
@@ -118,22 +114,20 @@ async function getContracts(req, res) {
       data: docs,
     });
   } catch (err) {
-    console.error("Fetch contracts error:", err);
-    return res.status(500).json({ success: false, message: "Error fetching contracts" });
+    return sendError(res, err, "Error fetching contracts");
   }
 }
 
 // 3. READ ONE: Get Contract By ID
 async function getContractById(req, res) {
   try {
-    const doc = await Contract.findById(req.params.id);
+    const doc = await Contract.findOne({ _id: req.params.id, userId: String(req.user.id) });
     if (!doc) {
       return res.status(404).json({ success: false, message: "Contract not found" });
     }
     return res.json({ success: true, doc });
   } catch (err) {
-    console.error("Fetch contract by ID error:", err);
-    return res.status(500).json({ success: false, message: "Error fetching contract details" });
+    return sendError(res, err, "Error fetching contract details");
   }
 }
 
@@ -148,7 +142,7 @@ async function updateContract(req, res) {
       }
     }
 
-    const doc = await Contract.findByIdAndUpdate(req.params.id, updates, {
+    const doc = await Contract.findOneAndUpdate({ _id: req.params.id, userId: String(req.user.id) }, updates, {
       new: true,
       runValidators: true,
     });
@@ -159,8 +153,7 @@ async function updateContract(req, res) {
 
     return res.json({ success: true, message: "Contract updated successfully", doc });
   } catch (err) {
-    console.error("Update contract error:", err);
-    return res.status(500).json({ success: false, message: "Error updating contract" });
+    return sendError(res, err, "Error updating contract");
   }
 }
 
@@ -176,10 +169,9 @@ async function saveContractAnalysis(req, res) {
     if (contractText) updates.contractText = contractText;
     if (originalName) updates.originalName = originalName;
 
-    const doc = await Contract.findByIdAndUpdate(
-      req.params.id,
+    const doc = await Contract.findOneAndUpdate({ _id: req.params.id, userId: String(req.user.id) },
       updates,
-      { new: true }
+      { new: true, runValidators: true }
     );
 
     if (!doc) {
@@ -188,8 +180,7 @@ async function saveContractAnalysis(req, res) {
 
     return res.json({ success: true, message: "Contract analysis saved successfully", doc });
   } catch (err) {
-    console.error("Save analysis error:", err);
-    return res.status(500).json({ success: false, message: "Error saving contract analysis" });
+    return sendError(res, err, "Error saving contract analysis");
   }
 }
 
@@ -205,15 +196,15 @@ async function saveCompleteAudit(req, res) {
 
     let doc;
     if (contractId) {
-      doc = await Contract.findByIdAndUpdate(
-        contractId,
+      doc = await Contract.findOneAndUpdate(
+        { _id: contractId, userId },
         {
           analysis,
           contractText: contractText || "",
           status: "analyzed",
           ...(originalName ? { originalName } : {}),
         },
-        { new: true }
+        { new: true, runValidators: true }
       );
     }
 
@@ -235,42 +226,39 @@ async function saveCompleteAudit(req, res) {
       doc,
     });
   } catch (err) {
-    console.error("Save complete audit error:", err);
-    return res.status(500).json({ success: false, message: "Error saving audit report" });
+    return sendError(res, err, "Error saving audit report");
   }
 }
 
 // 7. DELETE: Delete Contract Record
 async function deleteContract(req, res) {
   try {
-    const doc = await Contract.findByIdAndDelete(req.params.id);
+    const doc = await Contract.findOneAndDelete({ _id: req.params.id, userId: String(req.user.id) });
     if (!doc) {
       return res.status(404).json({ success: false, message: "Contract not found" });
     }
     return res.json({ success: true, message: "Contract deleted successfully" });
   } catch (err) {
-    console.error("Delete contract error:", err);
-    return res.status(500).json({ success: false, message: "Error deleting contract" });
+    return sendError(res, err, "Error deleting contract");
   }
 }
 
 // 8. DOWNLOAD / STREAM FILE
 async function downloadContract(req, res) {
   try {
-    const doc = await Contract.findById(req.params.id).select("+fileData");
+    const doc = await Contract.findOne({ _id: req.params.id, userId: String(req.user.id) }).select("+fileData");
     if (!doc || !doc.fileData) {
       return res.status(404).json({ success: false, message: "File content not found" });
     }
 
     const fileBuffer = Buffer.from(doc.fileData, "base64");
+    res.attachment(doc.originalName);
     res.setHeader("Content-Type", doc.mimeType || "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${doc.originalName}"`);
     res.setHeader("Content-Length", fileBuffer.length);
 
     return res.send(fileBuffer);
   } catch (err) {
-    console.error("Download contract error:", err);
-    return res.status(500).json({ success: false, message: "Error downloading file" });
+    return sendError(res, err, "Error downloading file");
   }
 }
 

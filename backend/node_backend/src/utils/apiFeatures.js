@@ -11,18 +11,30 @@ class APIFeatures {
     const excludedFields = ["page", "sort", "limit", "fields", "search"];
     excludedFields.forEach((el) => delete queryObj[el]);
 
-    // Advanced filtering: replace gte, gt, lte, lt, in, ne with $gte, $gt, etc.
-    let queryStr = JSON.stringify(queryObj);
-    queryStr = queryStr.replace(
-      /\b(gte|gt|lte|lt|in|ne)\b/g,
-      (match) => `$${match}`
-    );
-
-    const parsedFilter = JSON.parse(queryStr);
+    // Supports ?field=value and ?field[gte]=value. Anything starting with "$" is dropped
+    // so clients cannot inject MongoDB operators.
+    const parsedFilter = {};
+    for (const [key, rawValue] of Object.entries(queryObj)) {
+      const value = Array.isArray(rawValue) ? rawValue.at(-1) : rawValue;
+      const match = key.match(/^([\w.]+)(?:\[(gte|gt|lte|lt|in|ne)\])?$/);
+      if (!match || typeof value !== "string") continue;
+      const [, field, op] = match;
+      if (!op) {
+        parsedFilter[field] = value;
+      } else if (parsedFilter[field] === undefined || typeof parsedFilter[field] === "object") {
+        parsedFilter[field] = {
+          ...parsedFilter[field],
+          [`$${op}`]: op === "in" ? value.split(",") : value,
+        };
+      }
+    }
 
     // Keyword text search across common fields (originalName, title, text)
     if (this.queryString.search) {
-      const searchRegex = { $regex: this.queryString.search, $options: "i" };
+      const searchRegex = {
+        $regex: String(this.queryString.search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        $options: "i",
+      };
       parsedFilter.$or = [
         { originalName: searchRegex },
         { title: searchRegex },

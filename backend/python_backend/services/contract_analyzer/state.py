@@ -13,4 +13,5 @@ class ContractAnalyzerState(TypedDict):
     retrieved_clauses: str
     extracted_terms: Dict[str, Any]
     risk_audit: Dict[str, Any]
+    audit_error: Optional[str]
     final_analysis: Dict[str, Any]

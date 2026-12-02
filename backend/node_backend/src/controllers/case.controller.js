@@ -1,27 +1,10 @@
 const Case = require("../models/casePredictor.model.js");
 const APIFeatures = require("../utils/apiFeatures.js");
-const jwt = require("jsonwebtoken");
+const sendError = require("../utils/sendError.js");
 
-// Helper to safely extract userId from verified token, header, or query
+// userId comes only from the verified token (set by verifyToken middleware)
 function extractUserId(req) {
-  if (req.user?.id) return String(req.user.id);
-  const authHeader = req.headers["authorization"] || req.headers["Authorization"];
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    try {
-      const token = authHeader.split(" ")[1];
-      const decoded = jwt.decode(token);
-      if (decoded?.id) return String(decoded.id);
-      if (decoded?.email) return String(decoded.email);
-    } catch (err) {
-      // Ignore token decode failure
-    }
-  }
-  return (
-    req.headers["x-user-id"] ||
-    req.query?.userId ||
-    req.body?.userId ||
-    "anonymous"
-  );
+  return String(req.user.id);
 }
 
 // 1. CREATE: Upload Case Document or Submit Case Facts
@@ -57,8 +40,7 @@ async function uploadCase(req, res) {
       doc: responseDoc,
     });
   } catch (err) {
-    console.error("Case upload error:", err);
-    return res.status(500).json({ success: false, message: "Server error during case upload" });
+    return sendError(res, err, "Server error during case upload");
   }
 }
 
@@ -66,10 +48,8 @@ async function uploadCase(req, res) {
 async function getCases(req, res) {
   try {
     const userId = extractUserId(req);
-    const queryString = { ...req.query };
-    if (!queryString.userId && userId && userId !== "anonymous") {
-      queryString.userId = String(userId);
-    }
+    // Always scope to the signed-in user; a ?userId= from the client is ignored
+    const queryString = { ...req.query, userId };
     if (!queryString.sort) {
       queryString.sort = "-createdAt";
     }
@@ -102,22 +82,20 @@ async function getCases(req, res) {
       data: docs,
     });
   } catch (err) {
-    console.error("Fetch cases error:", err);
-    return res.status(500).json({ success: false, message: "Error fetching cases" });
+    return sendError(res, err, "Error fetching cases");
   }
 }
 
 // 3. READ ONE: Get Case By ID
 async function getCaseById(req, res) {
   try {
-    const doc = await Case.findById(req.params.id);
+    const doc = await Case.findOne({ _id: req.params.id, userId: String(req.user.id) });
     if (!doc) {
       return res.status(404).json({ success: false, message: "Case not found" });
     }
     return res.json({ success: true, doc });
   } catch (err) {
-    console.error("Fetch case by ID error:", err);
-    return res.status(500).json({ success: false, message: "Error fetching case details" });
+    return sendError(res, err, "Error fetching case details");
   }
 }
 
@@ -132,7 +110,7 @@ async function updateCase(req, res) {
       }
     }
 
-    const doc = await Case.findByIdAndUpdate(req.params.id, updates, {
+    const doc = await Case.findOneAndUpdate({ _id: req.params.id, userId: String(req.user.id) }, updates, {
       new: true,
       runValidators: true,
     });
@@ -143,8 +121,7 @@ async function updateCase(req, res) {
 
     return res.json({ success: true, message: "Case updated successfully", doc });
   } catch (err) {
-    console.error("Update case error:", err);
-    return res.status(500).json({ success: false, message: "Error updating case" });
+    return sendError(res, err, "Error updating case");
   }
 }
 
@@ -152,23 +129,26 @@ async function updateCase(req, res) {
 async function saveCasePrediction(req, res) {
   try {
     const userId = extractUserId(req);
-    const { prediction, caseFacts, title } = req.body;
+    const { prediction, caseFacts, title, caseType, jurisdiction, incidentDate } = req.body;
     if (!prediction) {
       return res.status(400).json({ success: false, message: "Prediction data required" });
     }
 
     let doc;
-    if (req.params.id && req.params.id !== "undefined") {
-      doc = await Case.findByIdAndUpdate(
-        req.params.id,
+    if (req.params.id) {
+      doc = await Case.findOneAndUpdate({ _id: req.params.id, userId: String(req.user.id) },
         {
           prediction,
           status: "completed",
           ...(caseFacts ? { caseFacts } : {}),
           ...(title ? { title } : {}),
         },
-        { new: true }
+        { new: true, runValidators: true }
       );
+    }
+
+    if (!doc && req.params.id) {
+      return res.status(404).json({ success: false, message: "Case not found" });
     }
 
     if (!doc) {
@@ -177,6 +157,9 @@ async function saveCasePrediction(req, res) {
         userId: String(userId),
         title: caseTitle,
         caseFacts: caseFacts || "",
+        caseType,
+        jurisdiction,
+        incidentDate,
         status: "completed",
         prediction,
       });
@@ -185,42 +168,39 @@ async function saveCasePrediction(req, res) {
 
     return res.json({ success: true, message: "Case prediction saved", doc });
   } catch (err) {
-    console.error("Save prediction error:", err);
-    return res.status(500).json({ success: false, message: "Error saving case prediction" });
+    return sendError(res, err, "Error saving case prediction");
   }
 }
 
 // 6. DELETE: Delete a Case
 async function deleteCase(req, res) {
   try {
-    const doc = await Case.findByIdAndDelete(req.params.id);
+    const doc = await Case.findOneAndDelete({ _id: req.params.id, userId: String(req.user.id) });
     if (!doc) {
       return res.status(404).json({ success: false, message: "Case not found" });
     }
     return res.json({ success: true, message: "Case deleted successfully" });
   } catch (err) {
-    console.error("Delete case error:", err);
-    return res.status(500).json({ success: false, message: "Error deleting case" });
+    return sendError(res, err, "Error deleting case");
   }
 }
 
 // 7. DOWNLOAD / STREAM Case File
 async function downloadCase(req, res) {
   try {
-    const doc = await Case.findById(req.params.id).select("+fileData");
+    const doc = await Case.findOne({ _id: req.params.id, userId: String(req.user.id) }).select("+fileData");
     if (!doc || !doc.fileData) {
       return res.status(404).json({ success: false, message: "File content not found" });
     }
 
     const fileBuffer = Buffer.from(doc.fileData, "base64");
+    res.attachment(doc.originalName);
     res.setHeader("Content-Type", doc.mimeType || "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${doc.originalName}"`);
     res.setHeader("Content-Length", fileBuffer.length);
 
     return res.send(fileBuffer);
   } catch (err) {
-    console.error("Download case error:", err);
-    return res.status(500).json({ success: false, message: "Error downloading case file" });
+    return sendError(res, err, "Error downloading case file");
   }
 }
 

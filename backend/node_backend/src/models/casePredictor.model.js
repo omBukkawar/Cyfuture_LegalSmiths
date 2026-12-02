@@ -24,6 +24,9 @@ const CaseSchema = new mongoose.Schema(
       type: String,
       maxlength: [20000, "Case facts cannot exceed 20,000 characters"],
     },
+    caseType: { type: String, trim: true, maxlength: [200, "Case type too long"] },
+    jurisdiction: { type: String, trim: true, maxlength: [200, "Jurisdiction too long"] },
+    incidentDate: { type: String, trim: true, maxlength: [50, "Incident date too long"] },
     originalName: {
       type: String,
       maxlength: [500, "File name cannot exceed 500 characters"],

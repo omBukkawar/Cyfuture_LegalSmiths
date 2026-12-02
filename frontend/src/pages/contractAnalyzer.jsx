@@ -5,6 +5,26 @@ import { Link, useNavigate } from "react-router-dom";
 import { AI_API_URL, NODE_API_URL, getAuthHeaders } from "../config/api";
 import { getUser, logout } from "../utils/auth";
 
+// risk_level looks like "High - <rationale>"; only the part before the dash is the rating,
+// because the rationale itself may contain words such as "low" or "high".
+const getRiskRating = (riskLevel) => {
+  const rating = String(riskLevel || "").split("-")[0].trim().toLowerCase();
+  return ["high", "medium", "low"].includes(rating) ? rating : "unknown";
+};
+
+// Report text comes from uploaded contracts and the AI, so it must be escaped before
+// being written into the print window's HTML.
+const escapeHtml = (value) => {
+  if (typeof value === "string") {
+    return value.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  }
+  if (Array.isArray(value)) return value.map(escapeHtml);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [escapeHtml(k), escapeHtml(v)]));
+  }
+  return value;
+};
+
 const ContractAnalyzer = () => {
   const navigate = useNavigate();
   const currentUser = getUser();
@@ -41,7 +61,7 @@ const ContractAnalyzer = () => {
         ...getAuthHeaders(),
         "x-user-id": currentUser?.id || "anonymous",
       };
-      const res = await axios.get(`${NODE_API_URL}/contracts`, { headers });
+      const res = await axios.get(`${NODE_API_URL}/contracts?limit=100`, { headers });
       if (res.data?.success && Array.isArray(res.data.data)) {
         setPastContracts(res.data.data);
       }
@@ -137,6 +157,7 @@ const ContractAnalyzer = () => {
       }
     } catch (err) {
       console.warn("Could not save contract analysis to database vault:", err.message);
+      setMessage("Analysis complete, but it could not be saved to your history.");
     }
   };
 
@@ -187,6 +208,11 @@ const ContractAnalyzer = () => {
       const json_data = response.data;
       if (json_data.answers && json_data.answers.length > 0) {
         const result = json_data.answers[0];
+        // Rejected or failed audits are not reports: show why and do not save them
+        if (result.error) {
+          setMessage(result.message || result.plain_summary || "Analysis failed. Please try again.");
+          return;
+        }
         setAnalysis(result);
         setMessage("Analysis completed successfully!");
         
@@ -207,7 +233,9 @@ const ContractAnalyzer = () => {
       }
     } catch (error) {
       console.error("Contract analysis error:", error);
-      setMessage("Analysis failed. Please check the AI backend connection and try again.");
+      setMessage(
+        error.response?.data?.message || "Analysis failed. Please check the AI backend connection and try again."
+      );
     } finally {
       setAnalyzing(false);
     }
@@ -232,6 +260,7 @@ const ContractAnalyzer = () => {
   // Export PDF (Native Print Memorandum View)
   const handleDownloadPDF = () => {
     if (!analysis) return;
+    const report = escapeHtml(analysis);
 
     const printWindow = window.open("", "_blank");
     if (!printWindow) {
@@ -239,8 +268,8 @@ const ContractAnalyzer = () => {
       return;
     }
 
-    const redFlagsHtml = Array.isArray(analysis.red_flags)
-      ? analysis.red_flags
+    const redFlagsHtml = Array.isArray(report.red_flags)
+      ? report.red_flags
           .map((flag, idx) => {
             if (typeof flag === "object" && flag !== null) {
               const sevColor = {
@@ -267,8 +296,8 @@ const ContractAnalyzer = () => {
           .join("")
       : "<p>No critical red flags recorded.</p>";
 
-    const missingProtectionsHtml = Array.isArray(analysis.missing_protections)
-      ? analysis.missing_protections
+    const missingProtectionsHtml = Array.isArray(report.missing_protections)
+      ? report.missing_protections
           .map((item, idx) => {
             if (typeof item === "object" && item !== null) {
               return `
@@ -287,8 +316,8 @@ const ContractAnalyzer = () => {
           .join("")
       : "";
 
-    const ambiguitiesHtml = Array.isArray(analysis.mistakes_ambiguities)
-      ? analysis.mistakes_ambiguities
+    const ambiguitiesHtml = Array.isArray(report.mistakes_ambiguities)
+      ? report.mistakes_ambiguities
           .map((item, idx) => {
             if (typeof item === "object" && item !== null) {
               return `
@@ -303,7 +332,7 @@ const ContractAnalyzer = () => {
             return `<div style="padding: 10px; border: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 8px;">${typeof item === "string" ? item : JSON.stringify(item)}</div>`;
           })
           .join("")
-      : (typeof analysis.mistakes_ambiguities === "string" ? `<p style="font-size: 13px; color: #334155;">${analysis.mistakes_ambiguities.replace(/\n/g, "<br/>")}</p>` : "");
+      : (typeof report.mistakes_ambiguities === "string" ? `<p style="font-size: 13px; color: #334155;">${report.mistakes_ambiguities.replace(/\n/g, "<br/>")}</p>` : "");
 
     const renderStringOrArray = (value) => {
       if (typeof value === "string") return value.replace(/\n/g, "<br/>");
@@ -312,13 +341,13 @@ const ContractAnalyzer = () => {
       return String(value || "—");
     };
 
-    const rubric = analysis.risk_assessment?.rubric_breakdown || {};
+    const rubric = report.risk_assessment?.rubric_breakdown || {};
 
     const htmlContent = `
       <!DOCTYPE html>
       <html>
       <head>
-        <title>${analysis.title || "Contract Risk Audit Report"}</title>
+        <title>${report.title || "Contract Risk Audit Report"}</title>
         <style>
           body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1e293b; line-height: 1.6; padding: 40px; margin: 0 auto; max-width: 850px; }
           .header { border-bottom: 3px solid #3730d0; padding-bottom: 15px; margin-bottom: 25px; display: flex; justify-content: space-between; align-items: flex-end; }
@@ -341,17 +370,17 @@ const ContractAnalyzer = () => {
           <div>
             <div class="brand">⚖️ LegalSmiths AI</div>
             <h1>Commercial Contract Risk Audit Report</h1>
-            <div style="font-size: 13px; color: #64748b; margin-top: 4px;">Document: ${analysis.title || "Commercial Agreement"} | Date: ${new Date().toLocaleDateString()}</div>
+            <div style="font-size: 13px; color: #64748b; margin-top: 4px;">Document: ${report.title || "Commercial Agreement"} | Date: ${new Date().toLocaleDateString()}</div>
           </div>
           <button onclick="window.print()" style="background: #3730d0; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-weight: bold;">Print to PDF</button>
         </div>
 
         <div class="section">
           <h2>1. Executive Summary & Risk Rating</h2>
-          <div class="badge ${String(analysis.risk_level).toLowerCase().includes("high") ? "badge-high" : String(analysis.risk_level).toLowerCase().includes("low") ? "badge-low" : "badge-medium"}">
-            ${analysis.risk_level || "MEDIUM RISK"}
+          <div class="badge ${`badge-${getRiskRating(report.risk_level)}`}">
+            ${report.risk_level || "NOT RATED"}
           </div>
-          <p style="font-size: 14px; color: #334155;">${analysis.plain_summary || "Audit completed."}</p>
+          <p style="font-size: 14px; color: #334155;">${report.plain_summary || "Audit completed."}</p>
 
           <div class="rubric-grid">
             <div class="rubric-box">
@@ -393,22 +422,22 @@ const ContractAnalyzer = () => {
         <div class="section">
           <h2>${[missingProtectionsHtml, ambiguitiesHtml].filter(Boolean).length + 3}. Recommended Contract Amendments</h2>
           <div style="background: #f0fdf4; border-left: 4px solid #10b981; padding: 14px; border-radius: 6px; font-size: 13px; color: #065f46;">
-            ${typeof analysis.recommendations === "string"
-              ? analysis.recommendations.replace(/\n/g, "<br/>")
-              : Array.isArray(analysis.recommendations)
-                ? `<ol style="margin:0; padding-left:16px;">${analysis.recommendations.map(r => `<li style="margin-bottom:6px;">${typeof r === "string" ? r : JSON.stringify(r)}</li>`).join("")}</ol>`
-                : JSON.stringify(analysis.recommendations)}
+            ${typeof report.recommendations === "string"
+              ? report.recommendations.replace(/\n/g, "<br/>")
+              : Array.isArray(report.recommendations)
+                ? `<ol style="margin:0; padding-left:16px;">${report.recommendations.map(r => `<li style="margin-bottom:6px;">${typeof r === "string" ? r : JSON.stringify(r)}</li>`).join("")}</ol>`
+                : JSON.stringify(report.recommendations)}
           </div>
         </div>
 
         <div class="section">
           <h2>${[missingProtectionsHtml, ambiguitiesHtml].filter(Boolean).length + 4}. Core Operational Clauses</h2>
           <table style="width:100%; border-collapse: collapse; font-size: 13px;">
-            <tr style="background:#f1f5f9;"><td style="padding:8px 12px;font-weight:bold;width:160px;color:#64748b;border:1px solid #e2e8f0;">Parties</td><td style="padding:8px 12px;border:1px solid #e2e8f0;">${renderStringOrArray(analysis.parties)}</td></tr>
-            <tr><td style="padding:8px 12px;font-weight:bold;color:#64748b;border:1px solid #e2e8f0;">Important Dates</td><td style="padding:8px 12px;border:1px solid #e2e8f0;">${renderStringOrArray(analysis.dates)}</td></tr>
-            <tr style="background:#f1f5f9;"><td style="padding:8px 12px;font-weight:bold;color:#64748b;border:1px solid #e2e8f0;">Payment Terms</td><td style="padding:8px 12px;border:1px solid #e2e8f0;">${renderStringOrArray(analysis.payment_terms)}</td></tr>
-            <tr><td style="padding:8px 12px;font-weight:bold;color:#64748b;border:1px solid #e2e8f0;">Termination Triggers</td><td style="padding:8px 12px;border:1px solid #e2e8f0;">${renderStringOrArray(analysis.termination)}</td></tr>
-            ${analysis.obligations ? `<tr style="background:#f1f5f9;"><td style="padding:8px 12px;font-weight:bold;color:#64748b;border:1px solid #e2e8f0;">Key Obligations</td><td style="padding:8px 12px;border:1px solid #e2e8f0;">${renderStringOrArray(analysis.obligations)}</td></tr>` : ""}
+            <tr style="background:#f1f5f9;"><td style="padding:8px 12px;font-weight:bold;width:160px;color:#64748b;border:1px solid #e2e8f0;">Parties</td><td style="padding:8px 12px;border:1px solid #e2e8f0;">${renderStringOrArray(report.parties)}</td></tr>
+            <tr><td style="padding:8px 12px;font-weight:bold;color:#64748b;border:1px solid #e2e8f0;">Important Dates</td><td style="padding:8px 12px;border:1px solid #e2e8f0;">${renderStringOrArray(report.dates)}</td></tr>
+            <tr style="background:#f1f5f9;"><td style="padding:8px 12px;font-weight:bold;color:#64748b;border:1px solid #e2e8f0;">Payment Terms</td><td style="padding:8px 12px;border:1px solid #e2e8f0;">${renderStringOrArray(report.payment_terms)}</td></tr>
+            <tr><td style="padding:8px 12px;font-weight:bold;color:#64748b;border:1px solid #e2e8f0;">Termination Triggers</td><td style="padding:8px 12px;border:1px solid #e2e8f0;">${renderStringOrArray(report.termination)}</td></tr>
+            ${report.obligations ? `<tr style="background:#f1f5f9;"><td style="padding:8px 12px;font-weight:bold;color:#64748b;border:1px solid #e2e8f0;">Key Obligations</td><td style="padding:8px 12px;border:1px solid #e2e8f0;">${renderStringOrArray(report.obligations)}</td></tr>` : ""}
           </table>
         </div>
 
@@ -519,13 +548,13 @@ const ContractAnalyzer = () => {
 
   // Clean risk level helper
   const renderRiskBadge = (riskStr) => {
-    const raw = String(riskStr || "Medium");
-    const isHigh = raw.toLowerCase().includes("high");
-    const isLow = raw.toLowerCase().includes("low");
-
-    const badgeColor = isHigh ? "#ef4444" : isLow ? "#10b981" : "#f59e0b";
-    const badgeBg = isHigh ? "#fee2e2" : isLow ? "#dcfce7" : "#fef3c7";
-    const label = isHigh ? "HIGH RISK" : isLow ? "LOW RISK" : "MEDIUM RISK";
+    const raw = String(riskStr || "");
+    const [badgeColor, badgeBg, label] = {
+      high: ["#ef4444", "#fee2e2", "HIGH RISK"],
+      medium: ["#f59e0b", "#fef3c7", "MEDIUM RISK"],
+      low: ["#10b981", "#dcfce7", "LOW RISK"],
+      unknown: ["#475569", "#e2e8f0", "NOT RATED"],
+    }[getRiskRating(raw)];
 
     return (
       <div style={{ textAlign: "center" }}>
@@ -626,10 +655,9 @@ const ContractAnalyzer = () => {
             ) : (
               pastContracts.map((c) => {
                 const isActive = c._id === currentContractId;
-                const riskRaw = c.analysis?.risk_level || "";
-                const isHigh = riskRaw.toLowerCase().includes("high");
-                const isLow = riskRaw.toLowerCase().includes("low");
-                const riskIcon = isHigh ? "🔴" : isLow ? "🟢" : "🟡";
+                const riskIcon = { high: "🔴", medium: "🟡", low: "🟢", unknown: "⚪" }[
+                  getRiskRating(c.analysis?.risk_level)
+                ];
 
                 return (
                   <div
@@ -789,7 +817,7 @@ const ContractAnalyzer = () => {
                         className="contract-textarea"
                         rows={6}
                         value={pastedText}
-                        onChange={(e) => { setPastedText(e.target.value); if (analysis) setAnalysis(null); }}
+                        onChange={(e) => { setPastedText(e.target.value); setCurrentContractId(null); if (analysis) setAnalysis(null); }}
                         placeholder="Paste contract clauses, terms, or complete agreement text here for instant evidence-backed audit..."
                       />
                     </>

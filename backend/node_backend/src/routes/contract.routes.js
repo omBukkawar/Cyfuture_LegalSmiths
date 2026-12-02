@@ -1,6 +1,11 @@
 const express = require("express");
 const router = express.Router();
 const { verifyToken } = require("../middlewares/auth.middleware.js");
+const validateId = require("../middlewares/validateId.middleware.js");
+const { saveLimiter } = require("../middlewares/rateLimit.middleware.js");
+const overrideQuery = require("../utils/overrideQuery.js");
+
+router.param("id", validateId);
 
 const {
   uploadContract,
@@ -14,31 +19,23 @@ const {
 } = require("../controllers/contract.controller.js");
 const upload = require("../middlewares/upload.middleware.js");
 
-// Aliasing Middleware: Top 5 High-Risk Contracts
-function aliasHighRiskContracts(req, res, next) {
-  req.query["analysis.risk_level"] = "High";
-  req.query.sort = "-createdAt";
-  req.query.limit = "5";
-  next();
-}
-
-// Aliasing Middleware: 5 Most Recent Contracts
-function aliasRecentContracts(req, res, next) {
-  req.query.sort = "-createdAt";
-  req.query.limit = "5";
-  next();
-}
+const aliasHighRiskContracts = overrideQuery({
+  "analysis.risk_assessment.overall_level": "High",
+  sort: "-createdAt",
+  limit: "5",
+});
+const aliasRecentContracts = overrideQuery({ sort: "-createdAt", limit: "5" });
 
 // Aliased Routes
 router.get("/contracts/high-risk", verifyToken, aliasHighRiskContracts, getContracts);
 router.get("/contracts/recent", verifyToken, aliasRecentContracts, getContracts);
 
 // Create (File Upload or Text)
-router.post("/upload-contract", verifyToken, upload.single("file"), uploadContract);
-router.post("/contracts", verifyToken, upload.single("file"), uploadContract);
+router.post("/upload-contract", verifyToken, saveLimiter, upload.single("file"), uploadContract);
+router.post("/contracts", verifyToken, saveLimiter, upload.single("file"), uploadContract);
 
 // Save complete audit report (analysis + contract text)
-router.post("/contracts/save-audit", verifyToken, saveCompleteAudit);
+router.post("/contracts/save-audit", verifyToken, saveLimiter, saveCompleteAudit);
 
 // Read All (with filtering, sorting, field limiting, search & pagination)
 router.get("/contracts", verifyToken, getContracts);

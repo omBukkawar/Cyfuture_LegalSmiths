@@ -28,6 +28,7 @@ def run_contract_analyzer_pipeline(request_text: str, documents: List[Any]) -> D
         "retrieved_clauses": "",
         "extracted_terms": {},
         "risk_audit": {},
+        "audit_error": None,
         "final_analysis": {},
     }
 
@@ -44,6 +45,15 @@ def run_contract_analyzer_pipeline(request_text: str, documents: List[Any]) -> D
 
     # Node 3: Deep Risk & Red-Flag Audit
     state = risk_audit_node(state)
+
+    if state.get("audit_error"):
+        print(f"[Pipeline] Risk audit failed after {time.time() - start_time:.2f}s")
+        return {
+            "error": True,
+            "title": "Risk Audit Failed",
+            "message": state["audit_error"],
+            "plain_summary": state["audit_error"],
+        }
 
     # Node 4: Synthesis & Final JSON Formatter
     state = synthesis_formatter_node(state)

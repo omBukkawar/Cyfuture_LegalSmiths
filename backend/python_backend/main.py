@@ -37,16 +37,22 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
 # CORS Configuration
-_raw_origins = os.getenv(
-    "ALLOWED_ORIGINS",
-    "http://localhost:5173,http://localhost:5000,http://localhost:8000,https://legalsmiths.onrender.com,https://legalsmiths-node.onrender.com,https://legalsmiths-ai.onrender.com",
-)
-ALLOWED_ORIGINS = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+# Exact-match allowlist: built-in origins plus anything in ALLOWED_ORIGINS.
+# Never allow all of *.onrender.com: anyone can host a site there.
+DEFAULT_ORIGINS = [
+    "http://localhost:5173",
+    "http://localhost:5000",
+    "http://localhost:8000",
+    "https://legalsmiths.onrender.com",
+    "https://legalsmiths-node.onrender.com",
+    "https://legalsmiths-ai.onrender.com",
+]
+_extra_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+ALLOWED_ORIGINS = list(dict.fromkeys(DEFAULT_ORIGINS + _extra_origins))
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_origin_regex=r"https://.*\.onrender\.com",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

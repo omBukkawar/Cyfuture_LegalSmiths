@@ -5,6 +5,7 @@ from typing import List
 from fastapi import APIRouter, Request, UploadFile, File, Form
 from fastapi.responses import JSONResponse
 from schemas.contract_schemas import ContractSubmissionResponse
+from services.pipeline_runner import run_with_timeout
 from services.document_service import extract_elements_from_stream
 from services.contract_analyzer import run_contract_analyzer_pipeline
 from services.input_guard import guard_contract_analyzer
@@ -16,18 +17,20 @@ router = APIRouter(tags=["Contract Analyzer"])
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt"}
 MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024
 MAX_FILES = 5
-PIPELINE_TIMEOUT_SECS = int(__import__("os").getenv("CONTRACT_ANALYZER_TIMEOUT", "180"))
+PIPELINE_TIMEOUT_SECS = int(__import__("os").getenv("CONTRACT_ANALYZER_TIMEOUT", "600"))
 
 
 @router.post("/contractanalyzer", response_model=ContractSubmissionResponse)
 @limiter.limit("10/minute")
-async def contract_analyzer_endpoint(
+def contract_analyzer_endpoint(
     request: Request,
     audit_request: str = Form("Please perform a complete evidence-backed contract risk audit.", alias="request"),
     files: List[UploadFile] = File(...),
 ):
     """
     Analyzes uploaded contracts via the 4-Node Agentic Pipeline.
+    Deliberately a plain `def`: FastAPI then runs it in a worker thread, so a long
+    audit does not block every other request.
     Protected by multi-layer guardrails: input validation, file type/size checks,
     prompt injection, XSS, SQL injection, path traversal, and off-topic detection.
     """
@@ -78,7 +81,7 @@ async def contract_analyzer_endpoint(
             }])
 
         # --- Guardrail: File size check ---
-        content = await f.read()
+        content = f.file.read()
         if len(content) > MAX_FILE_SIZE_BYTES:
             return ContractSubmissionResponse(answers=[{
                 "error": True,
@@ -129,9 +132,7 @@ async def contract_analyzer_endpoint(
 
     # Run the analysis pipeline with timeout
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(run_contract_analyzer_pipeline, audit_request, docs)
-            analysis_result = future.result(timeout=PIPELINE_TIMEOUT_SECS)
+        analysis_result = run_with_timeout(run_contract_analyzer_pipeline, PIPELINE_TIMEOUT_SECS, audit_request, docs)
     except concurrent.futures.TimeoutError:
         print(f"[Contract Analyzer] Pipeline timeout after {PIPELINE_TIMEOUT_SECS}s")
         return JSONResponse(status_code=504, content={
@@ -140,8 +141,11 @@ async def contract_analyzer_endpoint(
     except Exception as exc:
         print(f"[Contract Analyzer] Pipeline error: {exc}")
         return JSONResponse(status_code=500, content={
-            "message": f"Contract analysis failed: {type(exc).__name__}: {exc}"
+            "message": "Contract analysis failed. Please try again shortly."
         })
+
+    if analysis_result.get("error"):
+        return ContractSubmissionResponse(answers=[analysis_result])
 
     # --- Output critic ---
     decision = contract_analyzer_output_critic.review(analysis_result)

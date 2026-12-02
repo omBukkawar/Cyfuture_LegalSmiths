@@ -2,11 +2,11 @@ const jwt = require("jsonwebtoken");
 
 function verifyToken(req, res, next) {
   try {
-    // Prefer httpOnly cookie, fall back to Authorization header
+    // Prefer the explicit Authorization header, fall back to the httpOnly cookie
     const cookieToken = req.cookies?.accessToken;
     const authHeader = req.headers["authorization"] || req.headers["Authorization"];
     const headerToken = authHeader?.startsWith("Bearer ") ? authHeader.split(" ")[1] : null;
-    const token = cookieToken || headerToken;
+    const token = headerToken || cookieToken;
 
     if (!token) {
       return res.status(401).json({

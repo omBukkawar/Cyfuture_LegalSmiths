@@ -73,7 +73,7 @@
    MAIN CARD CONTAINER (White rounded card matching app design)
 ------------------------------------------------------------- */
 .mainContainer {
-  flex: 1;
+  flex: none; /* Keep the fixed height below so only the content scrolls */
   margin: 70px auto 0;
   border-radius: 25px 25px 0 0;
   background-color: #ffffff;

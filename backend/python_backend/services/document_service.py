@@ -10,69 +10,79 @@ except ImportError:
         def __repr__(self):
             return f"Document(page_content='{self.page_content[:30]}...', metadata={self.metadata})"
 
-def extract_elements_from_stream(file_stream: io.BytesIO, file_name: str) -> list[Document]:
-    """Extracts text and table elements from uploaded file bytes."""
+
+def _extract_pdf(stream: io.BytesIO, file_name: str) -> list[Document]:
+    import pypdf
+
+    return [
+        Document(
+            page_content=page.extract_text() or "",
+            metadata={"source": file_name, "element_type": "text", "page_number": number},
+        )
+        for number, page in enumerate(pypdf.PdfReader(stream).pages, start=1)
+    ]
+
+
+def _extract_docx(stream: io.BytesIO, file_name: str) -> list[Document]:
+    """Reads paragraphs and tables in document order."""
+    import docx
+    from docx.table import Table
+
     documents = []
-    
-    # Try using unstructured
-    try:
-        from unstructured.partition.auto import partition
-        file_stream.seek(0)
-        elements = partition(file=file_stream, strategy="fast")
-
-        for element in elements:
-            page_num = element.metadata.page_number if hasattr(element.metadata, "page_number") else -1
-            metadata = {
-                "source": file_name,
-                "element_type": element.category,
-                "page_number": page_num,
-            }
-            if element.category == "Table":
-                content = f"Table from page {page_num}:\n" + str(element.text)
-            else:
-                content = str(element.text)
-
-            if content.strip():
-                documents.append(Document(page_content=content, metadata=metadata))
-
-        if documents:
-            return documents
-    except Exception as e:
-        print(f"Notice: unstructured parsing failed or not available ({e}). Trying fallback...")
-
-    # Fallback 1: Try PyPDF if PDF
-    if file_name.lower().endswith(".pdf"):
-        try:
-            import pypdf
-            file_stream.seek(0)
-            reader = pypdf.PdfReader(file_stream)
-            for idx, page in enumerate(reader.pages):
-                text = page.extract_text() or ""
-                if text.strip():
-                    documents.append(
-                        Document(
-                            page_content=text,
-                            metadata={"source": file_name, "element_type": "text", "page_number": idx + 1},
-                        )
-                    )
-            if documents:
-                return documents
-        except Exception as pdf_err:
-            print(f"Notice: PyPDF fallback failed: {pdf_err}")
-
-    # Fallback 2: Raw text decode (for .txt, .md, etc.)
-    try:
-        file_stream.seek(0)
-        raw_text = file_stream.read().decode("utf-8", errors="ignore")
-        if raw_text.strip():
-            documents.append(
-                Document(
-                    page_content=raw_text,
-                    metadata={"source": file_name, "element_type": "raw_text", "page_number": 1},
-                )
-            )
-    except Exception as raw_err:
-        print(f"Error reading raw text: {raw_err}")
-
+    for block in docx.Document(stream).iter_inner_content():
+        if isinstance(block, Table):
+            rows = [" | ".join(cell.text.strip() for cell in row.cells) for row in block.rows]
+            text, kind = "Table:\n" + "\n".join(rows), "Table"
+        else:
+            text, kind = block.text, "text"
+        documents.append(
+            Document(page_content=text, metadata={"source": file_name, "element_type": kind, "page_number": -1})
+        )
     return documents
 
+
+def _extract_txt(stream: io.BytesIO, file_name: str) -> list[Document]:
+    raw = stream.read()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16", errors="ignore")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", errors="ignore")
+    return [Document(page_content=text, metadata={"source": file_name, "element_type": "raw_text", "page_number": 1})]
+
+
+def _extract_unstructured(stream: io.BytesIO, file_name: str) -> list[Document]:
+    """Used for legacy .doc files (needs LibreOffice on the host)."""
+    from unstructured.partition.auto import partition
+
+    return [
+        Document(
+            page_content=str(element.text),
+            metadata={
+                "source": file_name,
+                "element_type": element.category,
+                "page_number": getattr(element.metadata, "page_number", None) or -1,
+            },
+        )
+        for element in partition(file=stream, metadata_filename=file_name, strategy="fast")
+    ]
+
+
+_EXTRACTORS = {".pdf": _extract_pdf, ".docx": _extract_docx, ".txt": _extract_txt}
+
+
+def extract_elements_from_stream(file_stream: io.BytesIO, file_name: str) -> list[Document]:
+    """
+    Extracts text and tables from uploaded file bytes.
+    Returns an empty list if the file cannot be read, never raw binary.
+    """
+    extension = "." + file_name.lower().rsplit(".", 1)[-1]
+    extractor = _EXTRACTORS.get(extension, _extract_unstructured)
+    file_stream.seek(0)
+    try:
+        return [d for d in extractor(file_stream, file_name) if d.page_content.strip()]
+    except Exception as e:
+        print(f"[Document Service] Could not read '{extension}' file: {e}")
+        return []

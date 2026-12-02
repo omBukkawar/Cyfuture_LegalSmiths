@@ -1,6 +1,9 @@
 const express = require("express");
 const router = express.Router();
 const { verifyToken } = require("../middlewares/auth.middleware.js");
+const validateId = require("../middlewares/validateId.middleware.js");
+
+router.param("id", validateId);
 
 const {
   addSummary,

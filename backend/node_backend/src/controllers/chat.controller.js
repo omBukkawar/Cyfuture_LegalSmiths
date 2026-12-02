@@ -1,8 +1,9 @@
 const ChatSession = require("../models/chat.model.js");
+const sendError = require("../utils/sendError.js");
 
 // Extract userId from verified token only (set by verifyToken middleware)
 function extractUserId(req) {
-  return req.user?.id ? String(req.user.id) : "anonymous";
+  return String(req.user.id);
 }
 
 // 1. Create a New Chat Session
@@ -26,8 +27,7 @@ async function createChatSession(req, res) {
       session,
     });
   } catch (err) {
-    console.error("Create chat session error:", err);
-    return res.status(500).json({ success: false, message: "Error creating chat session", error: err.message });
+    return sendError(res, err, "Error creating chat session");
   }
 }
 
@@ -55,23 +55,21 @@ async function getChatSessions(req, res) {
 
     return res.json({ success: true, sessions: formattedSessions });
   } catch (err) {
-    console.error("Get chat sessions error:", err);
-    return res.status(500).json({ success: false, message: "Error fetching chat sessions", error: err.message });
+    return sendError(res, err, "Error fetching chat sessions");
   }
 }
 
 // 3. Get Chat Session by ID (with full message history)
 async function getChatSessionById(req, res) {
   try {
-    const session = await ChatSession.findById(req.params.sessionId);
+    const session = await ChatSession.findOne({ _id: req.params.sessionId, userId: String(req.user.id) });
     if (!session) {
       return res.status(404).json({ success: false, message: "Chat session not found" });
     }
 
     return res.json({ success: true, session });
   } catch (err) {
-    console.error("Get chat session by ID error:", err);
-    return res.status(500).json({ success: false, message: "Error fetching session messages", error: err.message });
+    return sendError(res, err, "Error fetching session messages");
   }
 }
 
@@ -97,7 +95,7 @@ async function addMessageToSession(req, res) {
       createdAt: new Date(),
     };
 
-    const session = await ChatSession.findById(req.params.sessionId);
+    const session = await ChatSession.findOne({ _id: req.params.sessionId, userId: String(req.user.id) });
     if (!session) {
       return res.status(404).json({ success: false, message: "Chat session not found" });
     }
@@ -114,8 +112,7 @@ async function addMessageToSession(req, res) {
 
     return res.json({ success: true, message: "Message added", session });
   } catch (err) {
-    console.error("Add message error:", err);
-    return res.status(500).json({ success: false, message: "Error adding message to chat session", error: err.message });
+    return sendError(res, err, "Error adding message to chat session");
   }
 }
 
@@ -127,10 +124,9 @@ async function updateChatSessionTitle(req, res) {
       return res.status(400).json({ success: false, message: "Title is required" });
     }
 
-    const session = await ChatSession.findByIdAndUpdate(
-      req.params.sessionId,
+    const session = await ChatSession.findOneAndUpdate({ _id: req.params.sessionId, userId: String(req.user.id) },
       { title: title.trim() },
-      { new: true }
+      { new: true, runValidators: true }
     );
 
     if (!session) {
@@ -139,22 +135,20 @@ async function updateChatSessionTitle(req, res) {
 
     return res.json({ success: true, message: "Chat title updated", session });
   } catch (err) {
-    console.error("Update title error:", err);
-    return res.status(500).json({ success: false, message: "Error updating chat session title", error: err.message });
+    return sendError(res, err, "Error updating chat session title");
   }
 }
 
 // 6. Delete Chat Session
 async function deleteChatSession(req, res) {
   try {
-    const session = await ChatSession.findByIdAndDelete(req.params.sessionId);
+    const session = await ChatSession.findOneAndDelete({ _id: req.params.sessionId, userId: String(req.user.id) });
     if (!session) {
       return res.status(404).json({ success: false, message: "Chat session not found" });
     }
     return res.json({ success: true, message: "Chat session deleted" });
   } catch (err) {
-    console.error("Delete chat session error:", err);
-    return res.status(500).json({ success: false, message: "Error deleting chat session", error: err.message });
+    return sendError(res, err, "Error deleting chat session");
   }
 }
 

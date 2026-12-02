@@ -1,8 +1,7 @@
-import re
-import json
 from typing import Dict, Any
 from services.contract_analyzer.state import ContractAnalyzerState
 from models.llm import get_contract_analyzer_llm
+from services.json_utils import parse_llm_json
 
 try:
     from langchain.prompts import PromptTemplate
@@ -36,28 +35,6 @@ Contract Clauses:
 JSON Terms:"""
 
 
-def parse_json_safely(raw_text: str) -> Dict[str, Any]:
-    """Extracts and parses JSON from LLM response text."""
-    cleaned = raw_text.strip()
-    if "```" in cleaned:
-        match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
-        if match:
-            cleaned = match.group(1)
-
-    json_match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-    if json_match:
-        try:
-            return json.loads(json_match.group(0))
-        except Exception:
-            pass
-
-    try:
-        return json.loads(cleaned)
-    except Exception as e:
-        print(f"[Clause Extractor] JSON parsing warning: {e}")
-        return {}
-
-
 def clause_extractor_node(state: ContractAnalyzerState) -> ContractAnalyzerState:
     """
     Node 2: Dedicated Clause Extractor Agent.
@@ -77,8 +54,8 @@ def clause_extractor_node(state: ContractAnalyzerState) -> ContractAnalyzerState
 
     try:
         llm = get_contract_analyzer_llm()
-        response = llm.invoke(prompt)
-        extracted = parse_json_safely(response.content)
+        response = llm.invoke(prompt, max_tokens=4000, reasoning=False)
+        extracted = parse_llm_json(response.content)
 
         state["extracted_terms"] = {
             "parties": extracted.get("parties", "Could not extract contracting parties."),

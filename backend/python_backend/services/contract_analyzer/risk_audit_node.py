@@ -1,8 +1,7 @@
-import re
-import json
 from typing import Dict, Any, List
 from services.contract_analyzer.state import ContractAnalyzerState
 from models.llm import get_contract_analyzer_llm
+from services.json_utils import parse_llm_json
 from services.contract_analyzer.grounding_engine import (
     extract_actual_contract_sections,
     generate_section_directory_text,
@@ -100,26 +99,52 @@ Contract Text:
 JSON Risk Audit:"""
 
 
-def parse_risk_json(raw_text: str) -> Dict[str, Any]:
-    """Parses risk audit JSON safely, stripping code fences."""
-    cleaned = raw_text.strip()
-    if "```" in cleaned:
-        match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
-        if match:
-            cleaned = match.group(1)
+RISK_AUDIT_MAX_TOKENS = 8000
+# Position in the model chain where each attempt starts: primary, first fallback, primary again
+RISK_AUDIT_ATTEMPTS = (0, 1, 0)
+_LIST_FIELDS = ("red_flags", "missing_protections", "mistakes_ambiguities")
 
-    json_match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-    if json_match:
+
+class RiskAuditError(RuntimeError):
+    """Raised when no model returned a usable risk audit."""
+
+
+def request_risk_audit(llm: Any, prompt: str) -> Dict[str, Any]:
+    """
+    Gets a parsed risk audit, retrying with the next model when the reply is unusable.
+    A cut-off reply is only used if no attempt produced a complete one.
+    """
+    partial: Dict[str, Any] = {}
+    for attempt, skip_models in enumerate(RISK_AUDIT_ATTEMPTS):
         try:
-            return json.loads(json_match.group(0))
-        except Exception:
-            pass
+            response = llm.invoke(
+                prompt, max_tokens=RISK_AUDIT_MAX_TOKENS, skip_models=skip_models, reasoning=False
+            )
+        except Exception as e:
+            print(f"[Risk Audit Node] Attempt {attempt + 1} failed: {e}")
+            continue
 
-    try:
-        return json.loads(cleaned)
-    except Exception as e:
-        print(f"[Risk Audit Node] JSON parsing warning: {e}")
-        return {}
+        audit = parse_llm_json(response.content)
+        for field in _LIST_FIELDS:
+            items = audit.get(field)
+            audit[field] = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
+        has_findings = any(audit[field] for field in _LIST_FIELDS)
+        # A clean contract may have no findings, but then it must at least carry a rating
+        if not has_findings and not isinstance(audit.get("risk_assessment"), dict):
+            print(f"[Risk Audit Node] Attempt {attempt + 1}: unusable reply ({len(response.content)} chars), retrying...")
+            continue
+        if not response.truncated:
+            return audit
+
+        print(f"[Risk Audit Node] Attempt {attempt + 1}: reply was cut off, retrying...")
+        if sum(len(audit[k]) for k in _LIST_FIELDS) > sum(len(partial.get(k, [])) for k in _LIST_FIELDS):
+            partial = audit
+
+    if partial:
+        print("[Risk Audit Node] Using the most complete cut-off reply.")
+        return partial
+    raise RiskAuditError("No model returned a usable risk audit")
 
 
 def enforce_consistent_risk_rubric(audit_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -247,8 +272,7 @@ def risk_audit_node(state: ContractAnalyzerState) -> ContractAnalyzerState:
 
     try:
         llm = get_contract_analyzer_llm()
-        response = llm.invoke(prompt)
-        audit_result = parse_risk_json(response.content)
+        audit_result = request_risk_audit(llm, prompt)
 
         # 1. Enforce Grounding & Evidence Verification
         audit_result = ground_and_verify_all_findings(audit_result, full_text, real_sections)
@@ -274,34 +298,11 @@ def risk_audit_node(state: ContractAnalyzerState) -> ContractAnalyzerState:
         }
         print(f"[Risk Audit Node] Successfully audited {len(red_flags)} verified red flags and {len(missing_protections)} missing protections.")
     except Exception as e:
+        # Never invent a rating: a failed audit must not look like a "Medium" contract
         print(f"[Risk Audit Node] Error: {e}")
-        state["risk_audit"] = {
-            "red_flags": [
-                {
-                    "title": "Manual Legal Review Required",
-                    "severity": "Medium",
-                    "clause_reference": "General",
-                    "evidence": "Automated audit encountered an unexpected parsing event.",
-                    "explanation": "Automated clause audit could not parse all risk structures cleanly.",
-                    "impact": "Unverified contractual provisions.",
-                    "recommendation": "Consult legal counsel for manual audit.",
-                    "finding_type": "Uncertain finding",
-                    "confidence_assessment": "Verification Needed"
-                }
-            ],
-            "missing_protections": [],
-            "mistakes_ambiguities": [],
-            "risk_assessment": {
-                "overall_level": "Medium",
-                "score_rationale": "Pending manual legal review.",
-                "rubric_breakdown": {
-                    "financial_exposure": "Medium (pending review)",
-                    "dispute_probability": "Medium",
-                    "clause_symmetry": "Requires manual inspection",
-                    "cross_clause_interaction": "Unverified"
-                }
-            },
-            "risk_level": "Medium - Pending manual legal review.",
-        }
+        state["audit_error"] = (
+            "The risk audit could not be completed because the AI service did not return a usable result. "
+            "Please try again in a few minutes."
+        )
 
     return state

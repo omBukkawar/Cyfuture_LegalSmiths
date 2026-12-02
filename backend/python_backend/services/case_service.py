@@ -69,6 +69,7 @@ except ImportError:
     from typing import TypedDict
 
 from config.settings import (
+    OPENROUTER_BASE_URL,
     ADVOCATE_MODEL,
     ADVOCATE_FALLBACK_MODELS,
     JUDGE_MODEL,
@@ -81,7 +82,7 @@ from config.settings import (
 # Constants
 # ---------------------------------------------------------------------------
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_URL = f"{OPENROUTER_BASE_URL.rstrip('/')}/chat/completions"
 SERPER_URL = "https://google.serper.dev/search"
 
 # ---------------------------------------------------------------------------
@@ -900,7 +901,7 @@ def _node_claimant(state: LegalCaseState, advocate_llm: _OpenRouterClient) -> di
         return {"claimant_arguments": content}
     except Exception as exc:
         print(f"[Pipeline] [ERROR] Claimant brief error: {exc}")
-        return {"claimant_arguments": json.dumps({"side": "claimant", "error": str(exc)})}
+        raise  # Never judge a case on a missing brief
 
 
 def _node_defence(state: LegalCaseState, advocate_llm: _OpenRouterClient) -> dict:
@@ -923,7 +924,7 @@ def _node_defence(state: LegalCaseState, advocate_llm: _OpenRouterClient) -> dic
         return {"defence_arguments": content}
     except Exception as exc:
         print(f"[Pipeline] [ERROR] Defence written statement error: {exc}")
-        return {"defence_arguments": json.dumps({"side": "defence", "error": str(exc)})}
+        raise  # Never judge a case on a missing brief
 
 
 def _cpa_citation_heuristic(text: str) -> list:
@@ -978,10 +979,7 @@ def _node_judge(state: LegalCaseState, judge_llm: _OpenRouterClient) -> dict:
         return {"final_assessment": content, "status": "complete"}
     except Exception as exc:
         print(f"[Pipeline] [ERROR] Judge node error: {exc}")
-        return {
-            "final_assessment": json.dumps({"error": str(exc), "comparative_verdict": "INSUFFICIENT_ARGUMENTS"}),
-            "status": "judge_failed",
-        }
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -1049,6 +1047,18 @@ _FALLBACK_OUTPUT: Dict[str, Any] = {
 }
 
 
+def _failed_prediction() -> Dict[str, Any]:
+    return {
+        **_FALLBACK_OUTPUT,
+        "error": True,
+        "comparative_verdict": "ANALYSIS_FAILED",
+        "verdict_summary": (
+            "The case analysis could not be completed because the AI service is unavailable or over its limit. "
+            "Please try again later."
+        ),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -1089,16 +1099,13 @@ def predict_case_outcome(
         print(f"[Pipeline] [OK] Judge raw output received ({len(raw_verdict)} chars)")
         parsed = _parse_json_object(raw_verdict)
         print(f"[Pipeline] [SUCCESS] Successfully parsed judicial verdict with {len(parsed)} keys")
-    except json.JSONDecodeError as exc:
-        print(f"[Pipeline] [ERROR] JSON parse error on judge output: {exc}")
-        traceback.print_exc()
-        parsed = dict(_FALLBACK_OUTPUT)
-        parsed["overall_comparative_reasoning"] = f"JSON parsing failed on judge output: {exc}"
+        if not parsed.get("verdict_summary") and not any(k in parsed for k in ("ruling_summary", "ruling", "verdict")):
+            raise ValueError("judge reply contains no verdict")
     except Exception as exc:
+        # Details go to the log only; provider errors can include account information
         print(f"[Pipeline] [ERROR] Pipeline error: {type(exc).__name__}: {exc}")
         traceback.print_exc()
-        parsed = dict(_FALLBACK_OUTPUT)
-        parsed["overall_comparative_reasoning"] = f"Pipeline error: {type(exc).__name__}: {exc}"
+        return _failed_prediction()
 
     # Map any alternate keys returned by the LLM into canonical schema keys
     if "ruling_summary" in parsed and not parsed.get("verdict_summary"):
@@ -1125,48 +1132,16 @@ def predict_case_outcome(
             parsed["winning_side"] = "defence"
             parsed["comparative_verdict"] = "AGAINST"
 
-    # Default reasonable confidence score if missing or 0
-    if not parsed.get("confidence_score") and parsed.get("winning_side") not in (None, "none", ""):
-        parsed["confidence_score"] = 78
-
-    # Populate scorecard defaults if judge did not provide detailed scores
+    # Scores are only ever the judge's own. If it gave none, report none.
+    if not parsed.get("confidence_score"):
+        parsed["confidence_score"] = None
     sc = parsed.get("side_by_side_scorecard")
     if not isinstance(sc, dict) or not sc.get("claimant") or not sc.get("defence"):
-        is_claimant = (parsed.get("winning_side") == "claimant")
-        parsed["side_by_side_scorecard"] = {
-            "claimant": {
-                "legal_rule_application": 4 if is_claimant else 3,
-                "evidence_fit": 4 if is_claimant else 3,
-                "reasoning": 4 if is_claimant else 3,
-                "rebuttal_tactics": 4 if is_claimant else 3,
-                "authority_quality": 4 if is_claimant else 3,
-                "score_rationale": "Evaluated based on statutory formulation and evidence linking."
-            },
-            "defence": {
-                "legal_rule_application": 3 if is_claimant else 4,
-                "evidence_fit": 3 if is_claimant else 4,
-                "reasoning": 3 if is_claimant else 4,
-                "rebuttal_tactics": 3 if is_claimant else 4,
-                "authority_quality": 3 if is_claimant else 4,
-                "score_rationale": "Evaluated based on written statement and statutory defences."
-            }
-        }
+        parsed["side_by_side_scorecard"] = {}
 
     # Ensure all required schema keys exist
     for key, default_val in _FALLBACK_OUTPUT.items():
-        if key not in parsed or parsed[key] is None:
+        if key != "confidence_score" and parsed.get(key) is None:
             parsed[key] = default_val
-
-    # Surface pipeline errors in summary if fallback occurred
-    is_fallback = (
-        parsed.get("comparative_verdict") == "INSUFFICIENT_ARGUMENTS"
-        and parsed.get("confidence_score") == 0
-        and (not parsed.get("verdict_summary") or "could not be completed" in parsed.get("verdict_summary", ""))
-    )
-    if is_fallback:
-        error_reason = parsed.get("overall_comparative_reasoning", "")
-        if error_reason and ("error" in error_reason.lower() or "failed" in error_reason.lower()):
-            parsed["verdict_summary"] = f"Pipeline notification: {error_reason}"
-            print(f"[Pipeline] Fallback response returned. Reason: {error_reason}")
 
     return parsed

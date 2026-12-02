@@ -74,7 +74,7 @@
    MAIN CARD CONTAINER (White rounded card matching app design)
 ------------------------------------------------------------- */
 .container {
-  flex: 1;
+  flex: none; /* Keep the fixed height below so only the chat scrolls */
   margin: 70px auto 0;
   border-radius: 25px 25px 0 0;
   background-color: #ffffff;
@@ -683,6 +683,7 @@
 ------------------------------------------------------------- */
 .chatFooter {
   width: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -698,6 +699,7 @@
   align-items: center;
   border-radius: 1.2rem;
   width: 92%;
+  box-sizing: border-box;
   max-width: 900px;
   min-height: 3.4rem;
   border: 1px solid rgba(98, 98, 98, 0.4);
@@ -809,6 +811,14 @@
 }
 
 @media (max-width: 576px) {
+  .chatSubtitle {
+    display: none;
+  }
+
+  .chatHeader {
+    padding: 0.8rem 1rem;
+  }
+
   .topBar {
     top: 10px;
     left: 14px;

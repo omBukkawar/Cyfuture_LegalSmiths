@@ -101,7 +101,7 @@ const CasePrediction = () => {
   const fetchPastCases = useCallback(async () => {
     try {
       const headers = { ...getAuthHeaders(), "x-user-id": currentUser?.id || "anonymous" };
-      const res = await axios.get(`${NODE_API_URL}/cases`, { headers });
+      const res = await axios.get(`${NODE_API_URL}/cases?limit=100`, { headers });
       if (res.data?.success && Array.isArray(res.data.data)) {
         setPastCases(res.data.data);
       }
@@ -117,7 +117,7 @@ const CasePrediction = () => {
     const load = async () => {
       try {
         const headers = { ...getAuthHeaders(), "x-user-id": currentUser?.id || "anonymous" };
-        const res = await axios.get(`${NODE_API_URL}/cases`, { headers });
+        const res = await axios.get(`${NODE_API_URL}/cases?limit=100`, { headers });
         if (!cancelled && res.data?.success && Array.isArray(res.data.data)) {
           setPastCases(res.data.data);
         }
@@ -136,6 +136,9 @@ const CasePrediction = () => {
     setCurrentCaseId(c._id);
     setAnalysis(c.prediction);
     setCaseInput(c.caseFacts || "");
+    setCaseType(c.caseType || "");
+    setJurisdiction(c.jurisdiction || "India");
+    setIncidentDate(c.incidentDate || "");
     setShowResults(true);
     setActiveTab("overview");
     setMessage("");
@@ -161,7 +164,7 @@ const CasePrediction = () => {
       const title = facts ? facts.slice(0, 60) + (facts.length > 60 ? "..." : "") : "Legal Case Assessment";
       const res = await axios.post(
         `${NODE_API_URL}/cases/save-prediction`,
-        { prediction, caseFacts: facts, title },
+        { prediction, caseFacts: facts, title, caseType, jurisdiction, incidentDate },
         { headers }
       );
       if (res.data?.success && res.data.doc) {
@@ -170,6 +173,7 @@ const CasePrediction = () => {
       }
     } catch (err) {
       console.warn("Could not save case prediction:", err.message);
+      setMessage("Analysis complete, but it could not be saved to your history.");
     }
   };
 
@@ -223,6 +227,11 @@ const CasePrediction = () => {
       const jsonData = response.data;
       if (jsonData.answers && jsonData.answers.length > 0) {
         const result = jsonData.answers[0];
+        // Blocked, timed-out or failed runs are not verdicts: show why and do not save them
+        if (result.error) {
+          setMessage(`Analysis failed: ${result.verdict_summary || "Please try again shortly."}`);
+          return;
+        }
         setAnalysis(result);
         setShowResults(true);
         setMessage("Legal case outcome analysis complete!");
@@ -303,7 +312,7 @@ const CasePrediction = () => {
               style={{ width: `${Math.min(Number(a.confidence_score) || 0, 100)}%` }}
             />
           </div>
-          <span className="conf-val">{a.confidence_score ?? 0}/100</span>
+          <span className="conf-val">{a.confidence_score ? `${a.confidence_score}/100` : "Not provided"}</span>
         </div>
         <p className="conf-basis muted">{a.confidence_basis}</p>
       </div>
@@ -329,7 +338,8 @@ const CasePrediction = () => {
         )}
       </div>
 
-      {/* Scorecard */}
+      {/* Scorecard: only when the judge actually scored both sides */}
+      {scorecard.claimant && scorecard.defence && (
       <div className="section-card">
         <h3 className="card-heading">📊 Side-by-Side Scorecard</h3>
         <div className="scorecard-grid">
@@ -366,6 +376,7 @@ const CasePrediction = () => {
           </p>
         )}
       </div>
+      )}
 
       {/* Overall reasoning */}
       <div className="section-card">
@@ -831,7 +842,7 @@ const CasePrediction = () => {
                 <div className="pipeline-spinner" />
                 <div className="pipeline-stage">{stages[stageIdx]}</div>
                 <p className="pipeline-note">
-                  Streamlined legal assessment pipeline. Typical time: 1–2 minutes.
+                  Streamlined legal assessment pipeline. This can take 5 minutes or more; keep this page open.
                 </p>
               </div>
             )}

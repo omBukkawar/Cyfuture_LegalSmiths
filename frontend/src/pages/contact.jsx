@@ -1,8 +1,10 @@
 import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import axios from "axios";
 import "../styles/contact.css";
 import Footer from "../components/Footer";
 import { isAuthenticated, logout } from "../utils/auth";
+import { NODE_API_URL } from "../config/api";
 
 const FAQ_LIST = [
   {
@@ -26,6 +28,8 @@ const FAQ_LIST = [
 const Contact = () => {
   const navigate = useNavigate();
   const [submitted, setSubmitted] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
   const [loggedIn, setLoggedIn] = useState(() => isAuthenticated());
   const [formData, setFormData] = useState({ name: "", email: "", question: "", agreed: false });
 
@@ -34,14 +38,25 @@ const Contact = () => {
     setLoggedIn(false);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!formData.agreed) {
       alert("Please agree to the privacy policy before submitting.");
       return;
     }
-    setSubmitted(true);
-    setFormData({ name: "", email: "", question: "", agreed: false });
+    setSubmitted(false);
+    setError("");
+    setSending(true);
+    try {
+      const { name, email, question } = formData;
+      await axios.post(`${NODE_API_URL}/contact`, { name, email, question });
+      setSubmitted(true);
+      setFormData({ name: "", email: "", question: "", agreed: false });
+    } catch (err) {
+      setError(err.response?.data?.message || "Could not send your inquiry. Please try again.");
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -181,6 +196,16 @@ const Contact = () => {
             </div>
           )}
 
+          {error && (
+            <div
+              role="alert"
+              className="success-alert"
+              style={{ background: "#fee2e2", color: "#991b1b", borderColor: "#fca5a5" }}
+            >
+              {error}
+            </div>
+          )}
+
           <form className="inputFields" onSubmit={handleSubmit}>
             <div className="form-group">
               <label htmlFor="name">Your Full Name*</label>
@@ -230,8 +255,8 @@ const Contact = () => {
               </label>
             </div>
 
-            <button type="submit" className="submit-btn">
-              Submit Inquiry →
+            <button type="submit" className="submit-btn" disabled={sending}>
+              {sending ? "Sending..." : "Submit Inquiry →"}
             </button>
           </form>
         </div>

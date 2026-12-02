@@ -1,8 +1,8 @@
-import re
 import json
 from typing import Dict, Any, List
 from services.contract_analyzer.state import ContractAnalyzerState
 from models.llm import get_contract_analyzer_llm
+from services.json_utils import parse_llm_json
 
 try:
     from langchain.prompts import PromptTemplate
@@ -46,44 +46,16 @@ CRITICAL: Return ONLY valid JSON format. No conversational text outside the JSON
 JSON Summary & Recommendations:"""
 
 
-def parse_synthesis_json(raw_text: str) -> Dict[str, Any]:
-    """Parses synthesis JSON safely, falling back to field regex extraction if inner quotes are unescaped."""
-    cleaned = raw_text.strip()
-    if "```" in cleaned:
-        match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
-        if match:
-            cleaned = match.group(1)
-
-    json_match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-    target = json_match.group(0) if json_match else cleaned
-
-    try:
-        return json.loads(target)
-    except Exception:
-        pass
-
-    # Resilient field-level regex extraction if LLM didn't escape inner quotes
-    extracted = {}
-    title_match = re.search(r'"title"\s*:\s*"(.*?)"(?:\s*,|\s*\n|\s*})', target, re.DOTALL)
-    if title_match:
-        extracted["title"] = title_match.group(1).replace('\\"', '"')
-
-    summary_match = re.search(r'"plain_summary"\s*:\s*"(.*?)"(?:\s*,|\s*\n\s*"recommendations"|\s*})', target, re.DOTALL)
-    if summary_match:
-        extracted["plain_summary"] = summary_match.group(1).replace('\\"', '"')
-
-    rec_match = re.search(r'"recommendations"\s*:\s*"(.*?)"(?:\s*})', target, re.DOTALL)
-    if rec_match:
-        extracted["recommendations"] = rec_match.group(1).replace('\\"', '"')
-
-    if extracted:
-        return extracted
-
-    try:
-        return json.loads(cleaned)
-    except Exception as e:
-        print(f"[Synthesis Node] JSON parsing warning: {e}")
-        return {}
+def summarize_from_findings(risk: Dict[str, Any]) -> Dict[str, str]:
+    """Builds the summary directly from the verified audit when the summary call fails."""
+    findings = risk.get("red_flags", []) + risk.get("missing_protections", [])
+    amendments = [f"{f.get('title', 'Finding')}: {f['recommendation']}" for f in findings if f.get("recommendation")]
+    return {
+        "title": "Contract Risk & Liability Analysis Report",
+        "plain_summary": risk.get("risk_assessment", {}).get("score_rationale") or "See the findings below.",
+        "recommendations": "\n".join(f"{n}. {text}" for n, text in enumerate(amendments, start=1))
+        or "No specific amendments were identified.",
+    }
 
 
 def synthesis_formatter_node(state: ContractAnalyzerState) -> ContractAnalyzerState:
@@ -142,33 +114,30 @@ def synthesis_formatter_node(state: ContractAnalyzerState) -> ContractAnalyzerSt
 
     try:
         llm = get_contract_analyzer_llm()
-        response = llm.invoke(prompt)
-        synth = parse_synthesis_json(response.content)
+        response = llm.invoke(prompt, max_tokens=6000, reasoning=False)
+        synth = parse_llm_json(response.content)
 
-        title = synth.get("title", "Contract Risk & Liability Analysis Report")
-        plain_summary = synth.get("plain_summary", "Contract analysis completed.")
-        recommendations = synth.get("recommendations", "Review all marked red flags before signing.")
     except Exception as e:
         print(f"[Synthesis Node] Error generating summary: {e}")
-        title = "Contract Risk & Liability Analysis Report"
-        plain_summary = "Contract terms and operational risks have been audited."
-        recommendations = "Review red flags and negotiate terms with counterparty."
+        synth = {}
+
+    summary = {**summarize_from_findings(risk), **{k: v for k, v in synth.items() if v}}
 
     # Final assembled payload
     state["final_analysis"] = {
-        "title": title,
+        "title": summary["title"],
         "parties": extracted.get("parties", "Not specified"),
         "dates": extracted.get("dates", "Not specified"),
         "payment_terms": extracted.get("payment_terms", "Not specified"),
         "obligations": extracted.get("obligations", "Not specified"),
         "termination": extracted.get("termination", "Not specified"),
         "mistakes_ambiguities": mistakes_list if mistakes_list else "None identified",
-        "red_flags": red_flags_list if red_flags_list else ["Review contract terms."],
+        "red_flags": red_flags_list,
         "missing_protections": missing_protections_list,
         "risk_assessment": risk_assessment,
-        "plain_summary": plain_summary,
+        "plain_summary": summary["plain_summary"],
         "risk_level": risk.get("risk_level", "Medium"),
-        "recommendations": recommendations,
+        "recommendations": summary["recommendations"],
         "analysis_metadata": {
             "retrieval_strategy": state.get("retrieval_strategy", "standard"),
             "document_length": state.get("document_length", 0),

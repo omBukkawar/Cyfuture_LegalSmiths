@@ -3,6 +3,7 @@ import concurrent.futures
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from schemas.assistant_schemas import SubmissionRequest, SubmissionResponse
+from services.pipeline_runner import run_with_timeout
 from services.legal_assistant import run_legal_assistant_pipeline
 from services.input_guard import guard_legal_assistant
 from services.agents.output_critic import legal_assistant_output_critic
@@ -26,9 +27,7 @@ def legal_assistant_endpoint(request: Request, payload: SubmissionRequest):
             continue
 
         try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(run_legal_assistant_pipeline, question)
-                answer = future.result(timeout=PIPELINE_TIMEOUT_SECS)
+            answer = run_with_timeout(run_legal_assistant_pipeline, PIPELINE_TIMEOUT_SECS, question)
         except concurrent.futures.TimeoutError:
             print(f"[Legal Assistant] Pipeline timeout after {PIPELINE_TIMEOUT_SECS}s")
             answers.append("The legal research pipeline timed out. Please try a more specific question or try again shortly.")

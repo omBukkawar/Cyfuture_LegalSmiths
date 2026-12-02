@@ -95,7 +95,7 @@ async function registerUser(req, res) {
     });
   } catch (e) {
     console.error("Register error:", e);
-    return res.status(500).json({ success: false, message: e.message });
+    return res.status(500).json({ success: false, message: "Something went wrong. Please try again." });
   }
 }
 
@@ -139,54 +139,55 @@ async function loginUser(req, res) {
     });
   } catch (e) {
     console.error("Login error:", e);
-    return res.status(500).json({ success: false, message: e.message });
+    return res.status(500).json({ success: false, message: "Something went wrong. Please try again." });
   }
 }
 
 // 3. REFRESH TOKEN
 async function refreshAccessToken(req, res) {
   try {
-    const { refreshToken } = req.body;
+    const refreshToken = req.body.refreshToken || req.cookies?.refreshToken;
 
     if (!refreshToken) {
       return res.status(401).json({ success: false, message: "Refresh token is required" });
     }
 
-    jwt.verify(refreshToken, process.env.REFRESH_TOKEN_SECRET, async (err, decoded) => {
-      if (err) {
-        return res.status(403).json({ success: false, message: "Invalid or expired refresh token" });
-      }
+    let decoded;
+    try {
+      decoded = jwt.verify(refreshToken, process.env.REFRESH_TOKEN_SECRET);
+    } catch {
+      return res.status(403).json({ success: false, message: "Invalid or expired refresh token" });
+    }
 
-      const [rows] = await pool.query("SELECT id, name, email, phone_number, refresh_token FROM users WHERE id = ?", [decoded.id]);
-      if (!rows.length) {
-        return res.status(404).json({ success: false, message: "User no longer exists" });
-      }
+    const [rows] = await pool.query("SELECT id, name, email, phone_number, refresh_token FROM users WHERE id = ?", [decoded.id]);
+    if (!rows.length) {
+      return res.status(404).json({ success: false, message: "User no longer exists" });
+    }
 
-      const user = rows[0];
+    const user = rows[0];
 
-      // Optional check if refresh token matches the one in DB (if stored)
-      if (user.refresh_token && user.refresh_token !== refreshToken) {
-        return res.status(403).json({ success: false, message: "Refresh token mismatch or revoked" });
-      }
+    // The stored token is cleared on logout, so a missing one means it was revoked
+    if (user.refresh_token !== refreshToken) {
+      return res.status(403).json({ success: false, message: "Refresh token mismatch or revoked" });
+    }
 
-      const newAccessToken = generateAccessToken(user);
-      const newRefreshToken = generateRefreshToken(user);
+    const newAccessToken = generateAccessToken(user);
+    const newRefreshToken = generateRefreshToken(user);
 
-      await saveRefreshToken(user.id, newRefreshToken);
+    await saveRefreshToken(user.id, newRefreshToken);
 
-      res.cookie("accessToken", newAccessToken, COOKIE_OPTS_ACCESS);
-      res.cookie("refreshToken", newRefreshToken, COOKIE_OPTS_REFRESH);
+    res.cookie("accessToken", newAccessToken, COOKIE_OPTS_ACCESS);
+    res.cookie("refreshToken", newRefreshToken, COOKIE_OPTS_REFRESH);
 
-      return res.json({
-        success: true,
-        message: "Token refreshed successfully",
-        accessToken: newAccessToken,
-        refreshToken: newRefreshToken,
-      });
+    return res.json({
+      success: true,
+      message: "Token refreshed successfully",
+      accessToken: newAccessToken,
+      refreshToken: newRefreshToken,
     });
   } catch (e) {
     console.error("Refresh token error:", e);
-    return res.status(500).json({ success: false, message: e.message });
+    return res.status(500).json({ success: false, message: "Something went wrong. Please try again." });
   }
 }
 
@@ -202,7 +203,7 @@ async function logoutUser(req, res) {
     return res.json({ success: true, message: "Logged out successfully" });
   } catch (e) {
     console.error("Logout error:", e);
-    return res.status(500).json({ success: false, message: e.message });
+    return res.status(500).json({ success: false, message: "Something went wrong. Please try again." });
   }
 }
 
@@ -222,7 +223,7 @@ async function getProfile(req, res) {
     return res.json({ success: true, user: rows[0] });
   } catch (e) {
     console.error("Get profile error:", e);
-    return res.status(500).json({ success: false, message: e.message });
+    return res.status(500).json({ success: false, message: "Something went wrong. Please try again." });
   }
 }
 

@@ -1,6 +1,5 @@
 const express = require("express");
 const cors = require("cors");
-const rateLimit = require("express-rate-limit");
 const cookieParser = require("cookie-parser");
 const mongoose = require("mongoose");
 
@@ -9,41 +8,19 @@ const contractRoutes = require("./routes/contract.routes.js");
 const caseRoutes = require("./routes/case.routes.js");
 const summaryRoutes = require("./routes/summary.routes.js");
 const chatRoutes = require("./routes/chat.routes.js");
+const contactRoutes = require("./routes/contact.routes.js");
+const { generalLimiter } = require("./middlewares/rateLimit.middleware.js");
 
 const app = express();
 
-// ── Rate Limiters ────────────────────────────────────────────
-// Auth endpoints: 20 attempts per 15 min (brute-force protection)
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, message: "Too many auth attempts. Please try again in 15 minutes." },
-});
-
-// AI audit endpoints: 30 requests per 15 min per user
-const aiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => req.user?.id || req.ip,
-  message: { success: false, message: "Request limit reached. Please wait 15 minutes before trying again." },
-});
-
-// General API: 200 requests per 15 min
-const generalLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 200,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, message: "Too many requests. Please slow down." },
-});
+// Behind a reverse proxy (Render), the client IP is in X-Forwarded-For.
+// Set TRUST_PROXY_HOPS to the number of proxies in front of this service.
+const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS ?? (process.env.NODE_ENV === "production" ? 1 : 0));
+if (trustProxyHops > 0) app.set("trust proxy", trustProxyHops);
 
 // ── Global Middleware ────────────────────────────────────────
-// Dynamic CORS origin handler: allows localhost (dev), production Render domains,
-// custom origins specified in ALLOWED_ORIGINS env var, or requests without origin.
+// Exact-match CORS allowlist: localhost (dev), our Render services, and ALLOWED_ORIGINS.
+// Never allow all of *.onrender.com: anyone can host a site there.
 const defaultAllowedOrigins = [
   "http://localhost:5173",
   "http://localhost:3000",
@@ -62,10 +39,12 @@ app.use(
   cors({
     origin: function (origin, callback) {
       if (!origin) return callback(null, true);
-      if (allowedOriginsSet.has(origin) || origin.endsWith(".onrender.com")) {
+      if (allowedOriginsSet.has(origin)) {
         return callback(null, true);
       }
-      return callback(new Error(`CORS policy does not allow access from origin ${origin}`));
+      const err = new Error("Origin not allowed by CORS policy");
+      err.status = 403;
+      return callback(err);
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -75,22 +54,10 @@ app.use(
 
 app.use(express.json({ limit: "2mb" }));
 app.use(cookieParser());
-app.use(generalLimiter);
-
-// ── Routes ───────────────────────────────────────────────────
-// 1. Root Routes (ensures 100% backward compatibility with legacy frontend callers: /login, /register, /sessions, etc.)
-app.use("/", authLimiter, authRoutes);
-app.use("/", aiLimiter, contractRoutes);
-app.use("/", aiLimiter, caseRoutes);
-app.use("/", generalLimiter, summaryRoutes);
-app.use("/", generalLimiter, chatRoutes);
-
-// 2. Namespaced API Routes (modern REST architecture: /api/auth, /api/contracts, etc.)
-app.use("/api/auth", authLimiter, authRoutes);
-app.use("/api/contracts", aiLimiter, contractRoutes);
-app.use("/api/cases", aiLimiter, caseRoutes);
-app.use("/api/summaries", generalLimiter, summaryRoutes);
-app.use("/api/chats", generalLimiter, chatRoutes);
+app.use((req, res, next) => {
+  req.body ??= {}; // Express 5 leaves body undefined when nothing was sent
+  next();
+});
 
 // ── Health check (tests DB connectivity) ────────────────────
 app.get("/health", async (req, res) => {
@@ -105,6 +72,24 @@ app.get("/health", async (req, res) => {
   });
 });
 
+app.use(generalLimiter);
+
+// ── Routes ───────────────────────────────────────────────────
+// 1. Root Routes (ensures 100% backward compatibility with legacy frontend callers: /login, /register, /sessions, etc.)
+app.use("/", authRoutes);
+app.use("/", contractRoutes);
+app.use("/", caseRoutes);
+app.use("/", summaryRoutes);
+app.use("/", chatRoutes);
+app.use("/", contactRoutes);
+
+// 2. Namespaced API Routes (modern REST architecture: /api/auth, /api/contracts, etc.)
+app.use("/api/auth", authRoutes);
+app.use("/api/contracts", contractRoutes);
+app.use("/api/cases", caseRoutes);
+app.use("/api/summaries", summaryRoutes);
+app.use("/api/chats", chatRoutes);
+
 // ── 404 ──────────────────────────────────────────────────────
 app.use((req, res) => {
   res.status(404).json({ success: false, message: "Route not found" });
@@ -112,10 +97,11 @@ app.use((req, res) => {
 
 // ── Global Error Handler ─────────────────────────────────────
 app.use((err, req, res, next) => {
-  console.error("Server Error:", err);
-  res.status(err.status || 500).json({
+  const status = err.code === "LIMIT_FILE_SIZE" ? 413 : err.name === "MulterError" ? 400 : err.status || 500;
+  if (status >= 500) console.error("Server Error:", err);
+  res.status(status).json({
     success: false,
-    message: err.message || "Internal Server Error",
+    message: status >= 500 ? "Internal Server Error" : err.message,
   });
 });
 

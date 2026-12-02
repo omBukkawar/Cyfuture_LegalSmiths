@@ -23,6 +23,7 @@ Rules:
 3. Modern & Applicable Law: Reference the current legal framework including the Bharatiya Nyaya Sanhita (BNS, 2023), Bharatiya Nagarik Suraksha Sanhita (BNSS, 2023), and classic statutes (IPC, CrPC, Indian Contract Act, Constitution of India) where relevant.
 4. Mandatory Citation: Always end the answer with the specific Act, Section, or landmark Indian Supreme Court/High Court judgment in brackets, e.g.:
    [Bharatiya Nagarik Suraksha Sanhita, 2023, Section 35 / Code of Criminal Procedure, Section 41]
+   Only cite a section number you are certain of. If unsure, cite the Act alone.
 5. Context Guidelines:
    - If verified search context is provided below, use it to ensure citations and recent amendments are 100% accurate.
    - If no search context is provided or marked invalid, rely directly on your authoritative legal training in Indian law.
@@ -69,8 +70,8 @@ def synthesis_node(state: LegalAssistantState) -> LegalAssistantState:
     except Exception as e:
         print(f"Synthesis Node Error: {e}")
         state["final_answer"] = (
-            "Under Indian law, your matter involves statutory provisions that require specific legal evaluation. "
-            "Please consult a certified advocate for formal legal representation in your jurisdiction."
+            "Sorry, I could not answer this right now because the AI service is unavailable or over its limit. "
+            "Please try again later. For urgent matters, consult a qualified advocate."
         )
 
     return state

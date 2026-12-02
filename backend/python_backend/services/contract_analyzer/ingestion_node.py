@@ -1,8 +1,8 @@
+import os
 import re
 import time
 from typing import List, Dict, Any
 from services.contract_analyzer.state import ContractAnalyzerState
-from models.llm import get_llm
 from models.embeddings import get_embedding_model, get_reranker_model
 
 try:
@@ -32,103 +32,68 @@ except ImportError:
                     start += self.chunk_size - self.chunk_overlap
             return chunks
 
-try:
-    from langchain.prompts import PromptTemplate
-except ImportError:
-    class PromptTemplate:
-        @classmethod
-        def from_template(cls, template: str):
-            class _T:
-                def __init__(self, t): self.t = t
-                def format(self, **kwargs): return self.t.format(**kwargs)
-            return _T(template)
-
-
 # Threshold under which we provide complete document analysis
 # 65,000 characters (~13,000 words) easily fits in GPT-4o-mini (128k context) & Llama 3.3 70B (128k context)
 MAX_COMPLETE_DOC_CHARS = 65000
 
 
-def build_hybrid_contract_retriever(documents: List[Document]):
+def _tokenize(text: str) -> List[str]:
+    return re.findall(r"\w+", text.lower())
+
+
+class HybridContractRetriever:
     """
-    Builds the Advanced Hybrid RAG Retriever for large contracts:
-    - BM25 sparse keyword retriever
-    - FAISS dense vector store with Maximal Marginal Relevance (MMR)
-    - Ensemble combining sparse and dense signals
-    - Cross-Encoder reranker
-    - Multi-query expansion via OpenRouter LLM
+    BM25 keyword search, optionally fused with FAISS embeddings and a cross-encoder reranker.
+
+    Built directly on rank_bm25/faiss rather than `langchain.retrievers`, which was removed
+    in LangChain 1.x. The embedding models need well over 1 GB of RAM, so they are only
+    loaded when ENABLE_DENSE_RAG=true.
     """
+
+    def __init__(self, docs: List[Document], use_dense: bool = False):
+        from rank_bm25 import BM25Okapi
+
+        self.docs = docs
+        self.bm25 = BM25Okapi([_tokenize(d.page_content) or ["_"] for d in docs])
+        self.vector_store = None
+        self.reranker = None
+        if use_dense:
+            try:
+                from langchain_community.vectorstores import FAISS
+
+                texts = [d.page_content for d in docs]
+                self.vector_store = FAISS.from_texts(
+                    texts, get_embedding_model(), metadatas=[{"i": i} for i in range(len(texts))]
+                )
+                self.reranker = get_reranker_model()
+            except Exception as e:
+                print(f"[Ingestion Node] Dense retrieval unavailable, using BM25 only ({e})")
+
+    def search(self, query: str, top_n: int = 14) -> List[Document]:
+        scores = self.bm25.get_scores(_tokenize(query))
+        rankings = [sorted(range(len(self.docs)), key=lambda i: scores[i], reverse=True)[:top_n]]
+        if self.vector_store is not None:
+            hits = self.vector_store.max_marginal_relevance_search(query, k=12, fetch_k=30, lambda_mult=0.7)
+            rankings.append([h.metadata["i"] for h in hits])
+
+        # Reciprocal rank fusion
+        fused: Dict[int, float] = {}
+        for ranking in rankings:
+            for rank, i in enumerate(ranking):
+                fused[i] = fused.get(i, 0.0) + 1.0 / (60 + rank)
+        best = sorted(fused, key=fused.get, reverse=True)
+
+        if self.reranker is not None:
+            rerank = self.reranker.score([(query, self.docs[i].page_content) for i in best])
+            best = [i for _, i in sorted(zip(rerank, best), key=lambda pair: pair[0], reverse=True)]
+        return [self.docs[i] for i in best[:top_n]]
+
+
+def build_hybrid_contract_retriever(documents: List[Document]) -> HybridContractRetriever:
+    """Splits the contract into overlapping chunks and indexes them for retrieval."""
     splitter = RecursiveCharacterTextSplitter(chunk_size=1200, chunk_overlap=300)
-    split_docs = splitter.split_documents(documents)
-
-    if not split_docs:
-        split_docs = [Document(page_content="Empty contract", metadata={})]
-
-    try:
-        from langchain_community.vectorstores import FAISS
-        from langchain_community.retrievers import BM25Retriever
-        from langchain.retrievers import EnsembleRetriever, ContextualCompressionRetriever
-        from langchain.retrievers.document_compressors import CrossEncoderReranker
-        from langchain.retrievers.multi_query import MultiQueryRetriever
-
-        embedding_model = get_embedding_model()
-        reranker_model = get_reranker_model()
-        llm = get_llm()
-
-        # FAISS dense store with MMR
-        vector_store = FAISS.from_documents(split_docs, embedding_model)
-        faiss_retriever = vector_store.as_retriever(
-            search_type="mmr",
-            search_kwargs={"k": 12, "fetch_k": 30, "lambda_mult": 0.7},
-        )
-
-        # BM25 sparse store
-        bm25_retriever = BM25Retriever.from_documents(split_docs)
-        bm25_retriever.k = 10
-
-        # Ensemble hybrid
-        ensemble = EnsembleRetriever(
-            retrievers=[bm25_retriever, faiss_retriever],
-            weights=[0.6, 0.4],
-        )
-
-        # CrossEncoder reranker
-        compressor = CrossEncoderReranker(model=reranker_model, top_n=14)
-        reranked_retriever = ContextualCompressionRetriever(
-            base_compressor=compressor,
-            base_retriever=ensemble,
-        )
-
-        # Multi-query expansion
-        multi_query_retriever = MultiQueryRetriever.from_llm(
-            retriever=reranked_retriever,
-            llm=llm,
-            prompt=PromptTemplate.from_template(
-                "Generate 3 distinct search queries to identify all legal clauses, liabilities, exceptions, and terms for:\n\n{question}"
-            ),
-        )
-        return multi_query_retriever
-
-    except Exception as e:
-        print(f"[Ingestion Node] Advanced RAG using lightweight fallback ({e})")
-
-        class FallbackRetriever:
-            def __init__(self, docs):
-                self.docs = docs
-
-            def get_relevant_documents(self, query: str) -> List[Document]:
-                keywords = [w.lower() for w in re.findall(r"\w+", query) if len(w) > 3]
-                if not keywords:
-                    return self.docs[:15]
-                scored = []
-                for d in self.docs:
-                    content_lower = d.page_content.lower()
-                    score = sum(content_lower.count(k) for k in keywords)
-                    scored.append((score, d))
-                scored.sort(key=lambda x: x[0], reverse=True)
-                return [d for score, d in scored[:15]] or self.docs[:15]
-
-        return FallbackRetriever(split_docs)
+    chunks = splitter.split_documents(documents) or [Document(page_content="Empty contract", metadata={})]
+    return HybridContractRetriever(chunks, use_dense=os.getenv("ENABLE_DENSE_RAG", "false").lower() == "true")
 
 
 def extract_critical_sections_outline(full_text: str) -> str:
@@ -163,7 +128,7 @@ def retrieve_multi_dimensional_clauses(retriever, user_request: str) -> str:
 
     for dim in dimensions:
         try:
-            docs = retriever.get_relevant_documents(dim)
+            docs = retriever.search(dim)
             for d in docs:
                 content = d.page_content.strip()
                 if content and content not in seen:

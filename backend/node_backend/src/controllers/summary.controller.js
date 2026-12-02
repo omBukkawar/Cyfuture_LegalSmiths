@@ -1,5 +1,6 @@
 const Summary = require("../models/summary.model.js");
 const APIFeatures = require("../utils/apiFeatures.js");
+const sendError = require("../utils/sendError.js");
 
 // 1. CREATE: Add a Summary
 async function addSummary(req, res) {
@@ -9,7 +10,7 @@ async function addSummary(req, res) {
       return res.status(400).json({ success: false, message: "Summary text is required" });
     }
 
-    const userId = req.user?.id || req.body?.userId || "anonymous";
+    const userId = req.user.id;
 
     const summary = new Summary({
       userId: String(userId),
@@ -21,18 +22,15 @@ async function addSummary(req, res) {
     await summary.save();
     return res.status(201).json({ success: true, message: "Summary saved successfully", summary });
   } catch (err) {
-    console.error("Add summary error:", err);
-    return res.status(500).json({ success: false, message: "Error saving summary" });
+    return sendError(res, err, "Error saving summary");
   }
 }
 
 // 2. READ ALL: Get Summaries with Filtering, Sorting, Search & Pagination
 async function getSummaries(req, res) {
   try {
-    const queryString = { ...req.query };
-    if (req.user?.id && !queryString.userId) {
-      queryString.userId = String(req.user.id);
-    }
+    // Always scope to the signed-in user; a ?userId= from the client is ignored
+    const queryString = { ...req.query, userId: String(req.user.id) };
 
     const features = new APIFeatures(Summary.find(), queryString)
       .filter()
@@ -62,22 +60,20 @@ async function getSummaries(req, res) {
       data: summaries,
     });
   } catch (err) {
-    console.error("Get summaries error:", err);
-    return res.status(500).json({ success: false, message: "Error fetching summaries" });
+    return sendError(res, err, "Error fetching summaries");
   }
 }
 
 // 3. READ ONE: Get Summary By ID
 async function getSummaryById(req, res) {
   try {
-    const summary = await Summary.findById(req.params.id);
+    const summary = await Summary.findOne({ _id: req.params.id, userId: String(req.user.id) });
     if (!summary) {
       return res.status(404).json({ success: false, message: "Summary not found" });
     }
     return res.json({ success: true, summary });
   } catch (err) {
-    console.error("Get summary by ID error:", err);
-    return res.status(500).json({ success: false, message: "Error fetching summary" });
+    return sendError(res, err, "Error fetching summary");
   }
 }
 
@@ -90,7 +86,7 @@ async function updateSummary(req, res) {
     if (text !== undefined) updates.text = text;
     if (tags !== undefined) updates.tags = tags;
 
-    const summary = await Summary.findByIdAndUpdate(req.params.id, updates, {
+    const summary = await Summary.findOneAndUpdate({ _id: req.params.id, userId: String(req.user.id) }, updates, {
       new: true,
       runValidators: true,
     });
@@ -101,22 +97,20 @@ async function updateSummary(req, res) {
 
     return res.json({ success: true, message: "Summary updated successfully", summary });
   } catch (err) {
-    console.error("Update summary error:", err);
-    return res.status(500).json({ success: false, message: "Error updating summary" });
+    return sendError(res, err, "Error updating summary");
   }
 }
 
 // 5. DELETE: Delete Summary
 async function deleteSummary(req, res) {
   try {
-    const summary = await Summary.findByIdAndDelete(req.params.id);
+    const summary = await Summary.findOneAndDelete({ _id: req.params.id, userId: String(req.user.id) });
     if (!summary) {
       return res.status(404).json({ success: false, message: "Summary not found" });
     }
     return res.json({ success: true, message: "Summary deleted successfully" });
   } catch (err) {
-    console.error("Delete summary error:", err);
-    return res.status(500).json({ success: false, message: "Error deleting summary" });
+    return sendError(res, err, "Error deleting summary");
   }
 }
 

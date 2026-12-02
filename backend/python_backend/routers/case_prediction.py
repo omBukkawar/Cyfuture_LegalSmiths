@@ -4,6 +4,7 @@ import concurrent.futures
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from schemas.case_schemas import CasePredictionRequest, CasePredictionResponse
+from services.pipeline_runner import run_with_timeout
 from services.case_service import predict_case_outcome
 from services.input_guard import guard_case_predictor
 from services.agents.output_critic import case_predictor_output_critic
@@ -11,7 +12,7 @@ from limiter import limiter
 
 router = APIRouter(tags=["Case Outcome Prediction"])
 
-PIPELINE_TIMEOUT_SECS = int(__import__("os").getenv("CASE_PREDICTOR_TIMEOUT", "180"))
+PIPELINE_TIMEOUT_SECS = int(__import__("os").getenv("CASE_PREDICTOR_TIMEOUT", "600"))
 
 
 @router.post("/caseoutcomeprediction", response_model=CasePredictionResponse)
@@ -49,15 +50,18 @@ def case_outcome_prediction_endpoint(request: Request, payload: CasePredictionRe
             continue
 
         try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(
-                    predict_case_outcome,
-                    question,
-                    payload.case_type or "unspecified",
-                    payload.jurisdiction or "India",
-                    payload.incident_date or "",
-                )
-                prediction = future.result(timeout=PIPELINE_TIMEOUT_SECS)
+            prediction = run_with_timeout(
+                predict_case_outcome,
+                PIPELINE_TIMEOUT_SECS,
+                question,
+                payload.case_type or "unspecified",
+                payload.jurisdiction or "India",
+                payload.incident_date or "",
+            )
+
+            if prediction.get("error"):
+                answers.append(prediction)
+                continue
 
             # --- Output critic ---
             decision = case_predictor_output_critic.review(prediction)
@@ -89,7 +93,7 @@ def case_outcome_prediction_endpoint(request: Request, payload: CasePredictionRe
             traceback.print_exc()
             return JSONResponse(
                 status_code=500,
-                content={"message": f"Pipeline failed: {type(exc).__name__}: {exc}"},
+                content={"message": "Case analysis failed. Please try again shortly."},
             )
 
     total_time = time.time() - start_time
